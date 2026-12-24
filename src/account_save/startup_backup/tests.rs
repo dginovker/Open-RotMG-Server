@@ -49,7 +49,7 @@ fn ack(path: &Path) -> serde_json::Value {
     assert_eq!(a["operation"], "pre-migration");
     assert_eq!(a["process"], std::process::id());
     assert_eq!(a["backup"], path.to_str().unwrap());
-    assert_eq!(a["target_schema"], 25);
+    assert_eq!(a["target_schema"], CURRENT_SCHEMA);
     a
 }
 #[tokio::test]
@@ -114,11 +114,11 @@ async fn startup_backup_schema21_to_25_are_verified_unconditional_and_keep_crede
                 .unwrap()
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
                 .unwrap(),
-            25
+            CURRENT_SCHEMA
         );
         let next = root.join("backups/next.db");
         pre_migration_backup(&state, &next, &content, &lock).unwrap();
-        assert_eq!(ack(&next)["source_schema"], 25);
+        assert_eq!(ack(&next)["source_schema"], CURRENT_SCHEMA);
         assert!(StateLock::acquire(&state).is_err());
         drop(store);
         drop(lock);

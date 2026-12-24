@@ -1,6 +1,9 @@
 use super::*;
 use std::io::ErrorKind;
 
+/// The schema this server leaves a save in after one start.
+pub(super) const CURRENT_SCHEMA: i32 = 25;
+
 #[derive(serde::Serialize)]
 struct Acknowledgement<'a> {
     protocol: u8,
@@ -205,7 +208,7 @@ pub(crate) fn pre_migration_backup(
         backup,
         sha256,
         source_schema,
-        target_schema: 25,
+        target_schema: CURRENT_SCHEMA,
         outcome,
     })?;
     ensure!(

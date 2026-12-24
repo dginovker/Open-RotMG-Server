@@ -31,7 +31,7 @@ pub(super) fn run(
     backup: Option<&Path>,
     phase: &mut Phase,
 ) -> Result<()> {
-    phase.stage("Account management requires a stopped game and a valid schema23 local save.");
+    phase.stage("Account management needs a stopped game and a save opened by this version. Press Play once, stop the game, then try again.");
     let _lock = StateLock::acquire(state)?;
     forget_passwords(state)?;
     let content = Content::load(data)?;
@@ -46,8 +46,9 @@ pub(super) fn run(
     verify(&db, &content)?;
     let schema: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     ensure!(
-        schema == 23,
-        "account management requires schema23 without implicit migration"
+        schema == startup_backup::CURRENT_SCHEMA,
+        "account management requires schema {} without implicit migration (found {schema})",
+        startup_backup::CURRENT_SCHEMA
     );
     if let Some(backup) = backup {
         phase.stage("Account edit input is invalid. Use an email-shaped username and a password of5–128 bytes.");
@@ -77,6 +78,46 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn accounts_lists_a_save_this_server_has_opened() {
+        let root =
+            std::env::temp_dir().join(format!("accounts-cli-{:016x}", rand::random::<u64>()));
+        let state = root.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let content = Content::load(Path::new("data")).unwrap();
+        let store = crate::store::Store::open(&state.join("game.db"), &content).unwrap();
+        store
+            .register(
+                "accounts-owner".into(),
+                "accounts-cli@example.invalid".into(),
+                "private-accounts-password".into(),
+            )
+            .await
+            .unwrap();
+        drop(store);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "store::account_save::tests::account_save_cli_child",
+                "--nocapture",
+            ])
+            .env(
+                "ACCOUNT_SAVE_CLI_ARGS",
+                serde_json::to_string(&[
+                    "--local-save",
+                    "accounts",
+                    state.to_str().unwrap(),
+                    "data",
+                ])
+                .unwrap(),
+            )
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains("accounts-cli@example.invalid"), "{text}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn legacy_readable_password_caches_are_removed_without_touching_saves_or_locks() {
         let path =
