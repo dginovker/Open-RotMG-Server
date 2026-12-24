@@ -5,6 +5,7 @@ use std::time::Duration;
 fn spider_den_teleport_requires_an_eligible_observed_target() {
     let (mut world, sender) = movement_tests::fixture(0x18, false);
     world.name = "Spider Den".into();
+    world.xml.template = Some("spider-den".into());
     let mut character = world.players[&sender].character.clone();
     character.id = 2;
     character.account = 2;
@@ -53,6 +54,7 @@ fn spider_den_teleport_requires_an_eligible_observed_target() {
 fn manor_advertises_player_teleport_in_mapinfo() {
     let (mut world, _) = movement_tests::fixture(0x18, false);
     world.name = "Manor of the Immortals".into();
+    world.xml.template = Some("manor-of-the-immortals".into());
     let packet = world.map_info();
     let mut reader = wire::Reader::new(&packet);
     reader.i32().unwrap();
@@ -67,6 +69,7 @@ fn manor_advertises_player_teleport_in_mapinfo() {
 fn manor_permits_teleport_to_observed_player_destination() {
     let (mut world, sender) = movement_tests::fixture(0x18, false);
     world.name = "Manor of the Immortals".into();
+    world.xml.template = Some("manor-of-the-immortals".into());
     let mut character = world.players[&sender].character.clone();
     character.id = 2;
     character.account = 2;
@@ -90,33 +93,34 @@ fn manor_permits_teleport_to_observed_player_destination() {
 }
 
 #[test]
-fn teleport_to_progress_save_target_preserves_its_reservation_and_commit() {
+fn teleport_during_progress_saves_preserves_reservations_and_commit() {
     for controller in [Controller::Human, Controller::Autonomous] {
         let (mut world, sender) = movement_tests::fixture(0x18, false);
         world.name = "Nexus".into();
+        world.xml.template = Some("nexus".into());
         let mut ch = world.players[&sender].character.clone();
         ch.id = 2;
         ch.account = 2;
         let (packets, _rx) = tokio::sync::mpsc::channel(128);
         let (lost, _) = tokio::sync::watch::channel(None);
-        let target = world
-            .enter(
-                ch,
-                Some(Output {
-                    trace: None,
-                    packets,
-                    lost,
-                }),
-            )
-            .unwrap();
+        let target = world.enter(ch, Some(Output { packets, lost })).unwrap();
         world.players.get_mut(&sender).unwrap().known.insert(target);
         let q = world.players.get_mut(&target).unwrap();
         q.controller = controller;
         q.pos = Pos { x: 12.25, y: 9.75 };
         q.queue_experience(10, None, false).unwrap();
-        let plans = world.pending_progress_where(|id, _| id == target);
-        assert_eq!(plans.len(), 1);
-        let snapshot = plans[0].1.clone();
+        world
+            .players
+            .get_mut(&sender)
+            .unwrap()
+            .queue_experience(10, None, false)
+            .unwrap();
+        let mut plans: BTreeMap<_, _> = world
+            .pending_progress_where(|_, _| true)
+            .into_iter()
+            .collect();
+        let sender_snapshot = plans.remove(&sender).unwrap();
+        let snapshot = plans.remove(&target).unwrap();
         let q = &world.players[&target];
         q.validate_progress_reservation(&snapshot).unwrap();
         let before = q.character.clone();
@@ -137,11 +141,16 @@ fn teleport_to_progress_save_target_preserves_its_reservation_and_commit() {
         assert_eq!(q.character, before);
         assert_eq!(q.pos.distance(destination), 0.);
         q.validate_progress_reservation(&snapshot).unwrap();
-        assert!(!cooperative::ready(q));
+        assert!(cooperative::ready(q));
         w.finish_progress(target, snapshot.clone()).unwrap();
         assert!(cooperative::ready(&w.players[&target]));
         assert_eq!(w.players[&target].character.exp, snapshot.exp);
         assert!(w.finish_progress(target, snapshot).is_err());
+        assert!(!sender_snapshot.lifetime.teleported);
+        w.finish_progress(sender, sender_snapshot).unwrap();
+        assert!(w.players[&sender].character.lifetime.teleported);
+        assert!(w.players[&sender].progress_queued());
+        assert_eq!(w.players[&sender].pos.distance(destination), 0.);
     }
 }
 
@@ -157,7 +166,6 @@ fn progress_save_target_teleport_keeps_all_other_refusals_and_quarantine() {
     .unwrap();
     for state in [
         "sender_pending",
-        "sender_progress",
         "inventory_pending",
         "hp",
         "dead",
@@ -174,6 +182,7 @@ fn progress_save_target_teleport_keeps_all_other_refusals_and_quarantine() {
     ] {
         let (mut w, sender) = movement_tests::fixture(0x18, false);
         w.name = "Nexus".into();
+        w.xml.template = Some("nexus".into());
         let mut ch = w.players[&sender].character.clone();
         ch.id = 2;
         ch.account = 2;
@@ -193,14 +202,6 @@ fn progress_save_target_teleport_keeps_all_other_refusals_and_quarantine() {
         let q = w.players.get_mut(&target).unwrap();
         match state {
             "sender_pending" => w.players.get_mut(&sender).unwrap().pending = true,
-            "sender_progress" => {
-                w.players
-                    .get_mut(&sender)
-                    .unwrap()
-                    .queue_experience(10, None, false)
-                    .unwrap();
-                assert_eq!(w.pending_progress_where(|id, _| id == sender).len(), 1);
-            }
             "inventory_pending" => {
                 w.finish_progress(target, snapshot.clone()).unwrap();
                 let kind = w.players[&target].character.items[0];
@@ -234,11 +235,7 @@ fn progress_save_target_teleport_keeps_all_other_refusals_and_quarantine() {
                 if state == "output_lost" {
                     lose(&lost, "injected_output_loss");
                 }
-                q.tx = Some(Output {
-                    trace: None,
-                    packets,
-                    lost,
-                });
+                q.tx = Some(Output { packets, lost });
                 if state == "output_lost" {
                     output_rx = Some(rx);
                 }
@@ -282,6 +279,7 @@ fn progress_save_target_teleport_keeps_all_other_refusals_and_quarantine() {
 fn teleport_refusals_preserve_cooldown_and_success_uses_current_target_position() {
     let (mut world, sender) = movement_tests::fixture(0x18, false);
     world.name = "Nexus".into();
+    world.xml.template = Some("nexus".into());
     let mut ch = world.players[&sender].character.clone();
     ch.id = 2;
     ch.account = 2;
@@ -297,9 +295,11 @@ fn teleport_refusals_preserve_cooldown_and_success_uses_current_target_position(
     for prior in [false, true] {
         d.teleports.clear();
         if prior {
-            d.teleports.insert(1, received - Duration::from_secs(20));
+            d.teleports
+                .insert((1, -2), received - Duration::from_secs(20));
         }
-        d.teleports.insert(99, received - Duration::from_secs(20));
+        d.teleports
+            .insert((99, -2), received - Duration::from_secs(20));
         let cooldowns = d.teleports.clone();
         for (refusal, expected) in [
             (0, "paused player"),
@@ -321,7 +321,7 @@ fn teleport_refusals_preserve_cooldown_and_success_uses_current_target_position(
                 3 => {
                     w.players.get_mut(&sender).unwrap().known.remove(&target);
                 }
-                5 => w.name = "Vault".into(),
+                5 => w.xml.template = Some("vault".into()),
                 6 => w.players.get_mut(&sender).unwrap().paused = true,
                 _ => {}
             }
@@ -340,12 +340,13 @@ fn teleport_refusals_preserve_cooldown_and_success_uses_current_target_position(
             p.paused = false;
             p.known.insert(target);
             w.name = "Nexus".into();
+            w.xml.template = Some("nexus".into());
         }
     }
     let receipt = d.teleport(sender, target, received).unwrap();
     assert_eq!(receipt.position.distance(destination), 0.);
     assert_eq!(receipt.world, -2);
-    assert_eq!(d.teleports[&1], received);
+    assert_eq!(d.teleports[&(1, -2)], received);
     assert!(d.worlds[&-2].players[&sender].character.lifetime.teleported);
     let new_destination = Pos { x: 14.5, y: 10.5 };
     d.worlds
@@ -360,12 +361,35 @@ fn teleport_refusals_preserve_cooldown_and_success_uses_current_target_position(
         .unwrap_err();
     assert!(error.to_string().contains("Too soon"));
     assert_eq!(d.worlds[&-2].players[&sender].pos.distance(destination), 0.);
-    assert_eq!(d.teleports[&1], received);
+    assert_eq!(d.teleports[&(1, -2)], received);
+    // A teleport made in another world (e.g. the dungeon just left) does not hold this world's cooldown (#1744).
+    d.teleports.remove(&(1, -2));
+    d.teleports
+        .insert((1, 7), received + Duration::from_millis(9000));
+    assert!(
+        d.teleport(sender, target, received + Duration::from_millis(9999))
+            .is_ok()
+    );
+    d.teleports.insert((1, -2), received);
     assert_eq!(
         d.teleport(sender, target, received + Duration::from_secs(10))
             .unwrap()
             .position
             .distance(new_destination),
+        0.
+    );
+    // Live players often stand where a fresh spawn would be refused (beside a wall); they remain valid teleport targets.
+    let w = d.worlds.get_mut(&-2).unwrap();
+    let edge = Pos { x: 15.75, y: 10.25 };
+    let width = w.map.width as usize;
+    std::sync::Arc::make_mut(&mut w.map).cells[10 * width + 16].ground = 255;
+    assert!(!w.player_position_valid(None, edge));
+    w.players.get_mut(&target).unwrap().pos = edge;
+    assert_eq!(
+        d.teleport(sender, target, received + Duration::from_secs(20))
+            .unwrap()
+            .position
+            .distance(edge),
         0.
     );
 }

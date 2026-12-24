@@ -143,6 +143,10 @@
   "M": [
    "Metal Plates",
    "Partial Catwalk"
+  ],
+  "R": [
+   "Lab Floor",
+   "Mad Gas Controller"
   ]
  },
  "templates": {
@@ -231,7 +235,7 @@
     "#......................#",
     "#..C........B........C.#",
     "#...........D..........#",
-    "#..C.................C.#",
+    "#..C........R........C.#",
     "#......................#",
     "#......................#",
     "#......................#",
@@ -250,7 +254,7 @@
     "        ########        "
    ],
    "fixed": true,
-   "note": "wiki map; Tesla Coils under the north wall at 4, 8, 17, 21: two each side of the neck, mirrored (t0f0_BWpBtw t=940, t=994); none in the south pool section (t=150-157, t=990-992)"
+   "note": "wiki map; Tesla Coils under the north wall at 4, 8, 17, 21: two each side of the neck, mirrored (t0f0_BWpBtw t=940, t=994); none in the south pool section (t=150-157, t=990-992); Mad Gas Controller (R) is an authored placement south of Dr Terrible: no source map places it, but it alone orders the Red Gas Spawners (madLab.xml:232-303), which only obey it within acquireRange 20 (madLab.xml:316), so without it the room's Red Gas never fired (#1731)"
   },
   "acid": {
    "ports": [

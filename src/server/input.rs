@@ -1,4 +1,7 @@
-use crate::wire::{Codec, MAX_FRAME, Packet};
+use crate::wire::{Codec, MAX_FRAME, Packet, SHOOT_ACK};
+/// Client OTHERHIT, sent for every observed enemy projectile that strikes cover or another player (server.rs collision_report):
+/// https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Rotmg123.5.1/src/com/company/assembleegameclient/objects/Projectile.as#L237-L241
+const OTHER_HIT: u8 = 66;
 use axum::{body::Bytes, extract::ws::Message};
 use futures_util::{Stream, StreamExt};
 use std::{
@@ -12,7 +15,7 @@ use tokio::{
 };
 
 pub(super) enum Incoming {
-    Command(Packet, Instant, OwnedSemaphorePermit, u64),
+    Command(Packet, Instant, OwnedSemaphorePermit),
     Ping(Bytes),
 }
 pub(super) struct InputTask {
@@ -39,14 +42,13 @@ pub(super) fn receive<S, E>(
     mut stream: S,
     lost: watch::Sender<Option<&'static str>>,
     clock: crate::clock::Clock,
-    trace: crate::audit::Trace,
 ) -> (mpsc::Receiver<Incoming>, InputTask)
 where
     S: Stream<Item = Result<Message, E>> + Send + Unpin + 'static,
     E: Display + Send + 'static,
 {
-    // Input keeps its socket receipt time while queued; MAX_FRAME bytes and 512 packets/s bound it, so a stalled world need not drop players.
-    let (tx, rx) = mpsc::channel(512);
+    // Input keeps its socket receipt time while queued; MAX_FRAME bytes, 512 other packets/s and the outstanding SHOOT acks bound it, so a stalled world need not drop players.
+    let (tx, rx) = mpsc::channel(512 + crate::world::MAX_PENDING_SHOOT_UNITS);
     let last_frame = Arc::new(Mutex::new(None));
     let received_frame = last_frame.clone();
     let task = tokio::spawn(async move {
@@ -54,15 +56,13 @@ where
         let bytes = Arc::new(Semaphore::new(MAX_FRAME));
         let mut window = Instant::now();
         let mut count = 0usize;
+        let mut types = [0u32; 256];
         let mut dispatched = 0;
-        let mut frame_number = 0;
         while let Some(message) = stream.next().await {
             *received_frame.lock().expect("input diagnostics poisoned") = Some(Instant::now());
             let received = clock.now();
             let inputs = match message {
                 Ok(Message::Binary(frame)) => {
-                    frame_number += 1;
-                    let received_us = trace.stamp();
                     let packets = match codec.feed(&frame) {
                         Ok(packets) => packets,
                         Err(error) => {
@@ -71,19 +71,21 @@ where
                             return;
                         }
                     };
-                    trace.event(
-                        "frame",
-                        None,
-                        Some(frame_number),
-                        serde_json::json!({"bytes":frame.len(),"packets":packets.len(),"received_us":received_us}),
-                    );
                     if window.elapsed().as_secs() >= 1 {
                         window = Instant::now();
                         count = 0;
+                        types = [0; 256];
                     }
-                    count = count.saturating_add(packets.len());
+                    for packet in &packets {
+                        types[packet.id as usize] += 1;
+                        // SHOOT acks only answer our own volleys (unsolicited ones close the session); Ruthven's bats legitimately drew 723/s.
+                        // OTHERHIT scales with nearby enemy fire, not our input, and is ignored; a Coil-temple snake swarm drew 495/s.
+                        count += usize::from(!matches!(packet.id, SHOOT_ACK | OTHER_HIT));
+                    }
                     if count > 512 {
-                        tracing::warn!("input packet rate exceeded");
+                        let types: Vec<_> =
+                            (0..=u8::MAX).zip(types).filter(|(_, n)| *n > 0).collect();
+                        tracing::warn!(count, ?types, "input packet rate exceeded");
                         crate::world::lose(&lost, "input_rate_exceeded");
                         return;
                     }
@@ -100,8 +102,7 @@ where
                                 return;
                             }
                         };
-                        let sequence = trace.received(&packet, frame_number, received_us);
-                        inputs.push(Incoming::Command(packet, received, permit, sequence));
+                        inputs.push(Incoming::Command(packet, received, permit));
                     }
                     inputs
                 }

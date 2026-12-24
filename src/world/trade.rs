@@ -12,11 +12,18 @@ pub(super) struct Trade {
     accepted: [bool; 2],
     // The selected 123.5.1 client (§_-KK§) counts getTimer(), not simulation ticks: https://openrotmg.org/restoration/reference-data/client-123.5.1.swf
     ready: Instant,
-    pending: bool,
+    settlement: Settlement,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Settlement {
+    Negotiating,
+    WaitingForSaves { market_pair: Option<[i32; 2]> },
+    Committing,
 }
 pub struct TradePlan {
     pub transaction: String,
     pub(crate) delivery: Option<Delivery>,
+    market_pair: Option<[i32; 2]>,
     key: i32,
     pub plans: [InventoryPlan; 2],
 }
@@ -82,7 +89,7 @@ impl World {
             p.controller == Controller::Autonomous && session[1..] == [id, p.character.id],
             "autonomous revocation controller/session changed"
         );
-        if p.pending {
+        if !p.live_actions_unlocked() {
             return Ok(false);
         }
         self.trade_requests
@@ -181,7 +188,15 @@ impl World {
                     .iter()
                     .position(|p| *p == id)
                     .unwrap();
-                self.trades.get_mut(&key).unwrap().deliveries[index] = Some(delivery);
+                let trade = self.trades.get_mut(&key).unwrap();
+                if trade.settlement == Settlement::Negotiating {
+                    trade.deliveries[index] = Some(delivery);
+                } else {
+                    ensure!(
+                        trade.deliveries[index].as_ref() == Some(&delivery),
+                        "market delivery changed after mutual acceptance"
+                    );
+                }
                 return self.accept_trade(id, mine, theirs);
             }
             TradeAction::Cancel => {
@@ -399,12 +414,24 @@ impl World {
         self.trade_ready(peer)?;
         let q = &self.players[&peer];
         ensure!(
-            self.name == "Nexus"
+            self.template_id() == Some("nexus")
                 && p.known.contains(&peer)
                 && p.pos.distance(q.pos) < 2.
                 && q.character.account == binding.0
                 && q.character.name == binding.1,
             "incoming trade observed contact/world changed"
+        );
+        let market_pair = (q.controller == Controller::Autonomous).then(|| {
+            let mut accounts = [p.character.account, q.character.account];
+            accounts.sort_unstable();
+            accounts
+        });
+        ensure!(
+            market_pair.is_none_or(|pair| self
+                .recent_market_pairs
+                .get(&pair)
+                .is_none_or(|until| self.now >= *until)),
+            "autonomous market pair has a recent committed exchange"
         );
         let quote = quote.context("incoming exchange has no inventory-bound quote")?;
         ensure!(
@@ -458,8 +485,21 @@ impl World {
                     t.players.contains(&peer)
                         && t.deliveries == [None, None]
                         && matches(&t.items[side], &mine, &quote[0])
-                        && matches(&t.items[1 - side], &theirs, &quote[1]),
+                        && crate::bots::pursuits::market::pays(
+                            &self.content,
+                            &quote[1],
+                            &t.items[1 - side],
+                            &theirs
+                        ),
                     "window goods differ from inventory-bound market quote"
+                );
+                ensure!(
+                    market_pair.is_none()
+                        || t.items[1 - side]
+                            .iter()
+                            .zip(theirs)
+                            .all(|(kind, selected)| !selected || *kind != quote[0].kind),
+                    "autonomous market exchange cannot give and receive the same goods"
                 );
                 let inventories = exchanged_items(&t.items, &t.offers)?;
                 let witness = crate::store::TradeWitness {
@@ -479,8 +519,9 @@ impl World {
                         })
                         .collect(),
                 };
+                let plan = self.accept_trade_with_market_pair(id, mine, theirs, market_pair)?;
                 return Ok(IncomingTradeOutcome {
-                    plan: self.accept_trade(id, mine, theirs)?,
+                    plan,
                     witness: Some(witness),
                 });
             }
@@ -540,7 +581,7 @@ impl World {
             "trade player busy, dead, departing or quarantined"
         );
         ensure!(
-            p.active() && !p.pending,
+            p.active() && p.live_actions_unlocked(),
             controller("trade player busy, dead, departing or quarantined")
         );
         Ok(())
@@ -615,7 +656,7 @@ impl World {
                     offers: [[false; 12]; 2],
                     accepted: [false; 2],
                     ready: self.clock.now() + Duration::from_millis(3000),
-                    pending: false,
+                    settlement: Settlement::Negotiating,
                 },
             );
             for (mine, body) in starts {
@@ -644,7 +685,7 @@ impl World {
         let Some(key) = self.trade_key(id) else {
             return false;
         };
-        if self.trades[&key].pending {
+        if self.trades[&key].settlement == Settlement::Committing {
             tracing::info!(player=id,%reason,"trade cancellation deferred until atomic commit finishes");
             return false;
         }
@@ -662,7 +703,10 @@ impl World {
         let key = self
             .trade_key(id)
             .ok_or_else(|| controller("no active trade"))?;
-        ensure!(!self.trades[&key].pending, "trade commit pending");
+        ensure!(
+            self.trades[&key].settlement != Settlement::Committing,
+            "trade commit pending"
+        );
         self.trade_ready(id)?;
         let side = self.trades[&key]
             .players
@@ -682,6 +726,7 @@ impl World {
         );
         trade.offers[side] = values;
         trade.accepted = [false; 2];
+        trade.settlement = Settlement::Negotiating;
         trade.deliveries = [None, None];
         trade.ready = self.clock.now() + Duration::from_millis(3000);
         let other = trade.players[1 - side];
@@ -696,11 +741,23 @@ impl World {
         mine: [bool; 12],
         theirs: [bool; 12],
     ) -> Result<Option<TradePlan>> {
+        self.accept_trade_with_market_pair(id, mine, theirs, None)
+    }
+    fn accept_trade_with_market_pair(
+        &mut self,
+        id: i32,
+        mine: [bool; 12],
+        theirs: [bool; 12],
+        market_pair: Option<[i32; 2]>,
+    ) -> Result<Option<TradePlan>> {
         let key = self
             .trade_key(id)
             .ok_or_else(|| controller("no active trade"))?;
         let trade = &self.trades[&key];
-        ensure!(!trade.pending, "trade commit pending or offer settling");
+        ensure!(
+            trade.settlement != Settlement::Committing,
+            "trade commit pending or offer settling"
+        );
         ensure!(
             self.clock.now() >= trade.ready,
             controller("trade commit pending or offer settling")
@@ -710,12 +767,9 @@ impl World {
             mine == trade.offers[side] && theirs == trade.offers[1 - side],
             controller("stale trade acceptance")
         );
-        for (index, player) in trade.players.iter().enumerate() {
-            self.trade_ready(*player)?;
-            ensure!(
-                self.players[player].character.items == trade.items[index],
-                "trade inventory changed"
-            );
+        self.validate_trade_inventories(trade)?;
+        if matches!(trade.settlement, Settlement::WaitingForSaves { .. }) {
+            return Ok(None);
         }
         let trade = self.trades.get_mut(&key).unwrap();
         trade.accepted[side] = true;
@@ -727,6 +781,24 @@ impl World {
         if !trade.accepted.iter().all(|accepted| *accepted) {
             return Ok(None);
         }
+        self.reserve_accepted_trade(key, market_pair)
+    }
+    fn validate_trade_inventories(&self, trade: &Trade) -> Result<()> {
+        for (index, player) in trade.players.iter().enumerate() {
+            self.trade_ready(*player)?;
+            ensure!(
+                self.players[player].character.items == trade.items[index],
+                "trade inventory changed"
+            );
+        }
+        Ok(())
+    }
+    fn reserve_accepted_trade(
+        &mut self,
+        key: i32,
+        market_pair: Option<[i32; 2]>,
+    ) -> Result<Option<TradePlan>> {
+        let trade = &self.trades[&key];
         let delivery = trade.deliveries.iter().flatten().next().cloned();
         if let Some(delivery) = &delivery {
             ensure!(
@@ -764,20 +836,70 @@ impl World {
         let transaction = trade.transaction.clone();
         let players = trade.players;
         let inventories = exchanged_items(&trade.items, &trade.offers)?;
+        // The exchange advances both revisions; a progress writer can still require either old revision.
+        if players.iter().any(|id| self.players[id].save_in_flight()) {
+            self.trades.get_mut(&key).unwrap().settlement =
+                Settlement::WaitingForSaves { market_pair };
+            return Ok(None);
+        }
         let plans = [
-            self.plan(players[0], inventories[0].clone(), None),
-            self.plan(players[1], inventories[1].clone(), None),
+            self.plan(players[0], inventories[0].clone(), None)?,
+            self.plan(players[1], inventories[1].clone(), None)?,
         ];
         for player in players {
             self.players.get_mut(&player).unwrap().pending = true;
         }
-        self.trades.get_mut(&key).unwrap().pending = true;
+        self.trades.get_mut(&key).unwrap().settlement = Settlement::Committing;
         Ok(Some(TradePlan {
             key,
             plans,
             transaction,
             delivery,
+            market_pair,
         }))
+    }
+    pub(crate) fn ready_queued_trades(&self) -> impl Iterator<Item = (i32, [(i32, i32); 2])> + '_ {
+        self.trades
+            .iter()
+            .filter(|(_, trade)| {
+                // Acquire both account claims only after their character writes have published.
+                matches!(trade.settlement, Settlement::WaitingForSaves { .. })
+                    && trade.players.iter().all(|id| {
+                        let p = &self.players[id];
+                        p.active() && !p.save_in_flight()
+                    })
+            })
+            .map(|(&key, trade)| {
+                (
+                    key,
+                    trade
+                        .players
+                        .map(|id| (self.players[&id].character.account, id)),
+                )
+            })
+    }
+    pub(crate) fn reserve_queued_trade(
+        &mut self,
+        key: i32,
+        players: [i32; 2],
+    ) -> Option<TradePlan> {
+        let trade = self.trades.get(&key)?;
+        let Settlement::WaitingForSaves { market_pair } = trade.settlement else {
+            return None;
+        };
+        if trade.players != players {
+            return None;
+        }
+        match self
+            .validate_trade_inventories(trade)
+            .and_then(|()| self.reserve_accepted_trade(key, market_pair))
+        {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.cancel_trade(key, &format!("Queued trade could not settle: {error:#}"));
+                None
+            }
+        }
     }
     pub fn finish_trade(&mut self, plan: TradePlan, result: Result<Vec<i32>>) -> Result<()> {
         let result = result.and_then(|revisions| {
@@ -787,7 +909,8 @@ impl World {
                         .trades
                         .get(&plan.key)
                         .context("reserved trade missing")?
-                        .pending,
+                        .settlement
+                        == Settlement::Committing,
                 "trade completion shape or state mismatch"
             );
             for (index, write) in plan.plans.iter().enumerate() {
@@ -795,8 +918,10 @@ impl World {
                     .players
                     .get(&write.player)
                     .context("reserved trade participant missing")?;
+                // An XP save holding the old revision is not an exchange reservation.
                 ensure!(
                     p.pending
+                        && !p.progress_started
                         && p.character.revision == write.revision
                         && p.character.id == write.character
                         && p.character.account == write.account
@@ -829,6 +954,20 @@ impl World {
             out.i32(0).utf("Trade successful.");
             send(&self.players[&player], 12, out.0);
         }
+        if let Some(pair) = plan.market_pair {
+            self.recent_market_pairs
+                .retain(|_, until| *until > self.now);
+            self.recent_market_pairs
+                .insert(pair, self.now + 60 * 60_000);
+            let goods = [0, 1].map(|side| {
+                trade.items[side]
+                    .iter()
+                    .zip(trade.offers[side])
+                    .filter_map(|(kind, selected)| selected.then_some(*kind))
+                    .collect::<Vec<_>>()
+            });
+            tracing::info!(?pair, players=?trade.players, ?goods, "autonomous market exchange committed");
+        }
         tracing::info!(players=?trade.players,revisions=?revisions,"two-owner inventory exchange committed");
         Ok(())
     }
@@ -838,7 +977,10 @@ impl World {
         let interrupted: Vec<_> = self
             .trades
             .values()
-            .filter(|t| !t.pending && t.players.iter().any(|id| !self.players[id].active()))
+            .filter(|t| {
+                t.settlement != Settlement::Committing
+                    && t.players.iter().any(|id| !self.players[id].active())
+            })
             .map(|t| t.players[0])
             .collect();
         for id in interrupted {
@@ -854,7 +996,7 @@ mod community_tests {
 
     impl World {}
     async fn fixture() -> (World, Store, [i32; 2], [mpsc::Receiver<Packet>; 2]) {
-        let content = Arc::new(Content::load(std::path::Path::new("data")).unwrap());
+        let content = Arc::new(crate::world::test_content());
         let store = Store::open(std::path::Path::new(":memory:"), &content).unwrap();
         let map =
             Arc::new(Map::load(std::path::Path::new("data/tutorial.wmap"), &content).unwrap());
@@ -869,17 +1011,7 @@ mod community_tests {
                 .unwrap();
             let (packets, receiver) = mpsc::channel(64);
             let (lost, _) = watch::channel(None);
-            players.push(
-                w.enter(
-                    character,
-                    Some(Output {
-                        trace: None,
-                        packets,
-                        lost,
-                    }),
-                )
-                .unwrap(),
-            );
+            players.push(w.enter(character, Some(Output { packets, lost })).unwrap());
             receivers.push(receiver);
         }
         let ids = [players[0], players[1]];
@@ -1192,6 +1324,53 @@ mod community_tests {
     }
 
     #[tokio::test]
+    async fn autonomous_market_rejects_same_kind_currency_on_both_sides() {
+        use crate::bots::pursuits::market::Goods;
+        let (mut w, _, ids, _) = fixture().await;
+        w.name = "Nexus".into();
+        w.xml.template = Some("nexus".into());
+        let [id, peer] = ids;
+        let mut speed = [false; 12];
+        speed[4..8].fill(true);
+        for id in ids {
+            let player = w.players.get_mut(&id).unwrap();
+            player.controller = Controller::Autonomous;
+            player.character.items[4..8].fill(0xa21);
+        }
+        w.updates(id, true).unwrap();
+        start(&mut w, ids);
+        for id in ids {
+            w.change_trade(id, speed).unwrap();
+        }
+        let s = [-2, id, w.players[&id].character.id];
+        let seller = &w.players[&peer].character;
+        let result = w.autonomous_incoming_trade(
+            id,
+            s,
+            peer,
+            (seller.account, seller.name.clone()),
+            TradeAction::Accept {
+                mine: speed,
+                theirs: speed,
+            },
+            Some([
+                Goods {
+                    kind: 0xa21,
+                    quantity: 4,
+                },
+                Goods {
+                    kind: 0xa20,
+                    quantity: 1,
+                },
+            ]),
+        );
+        assert_eq!(
+            result.err().unwrap().to_string(),
+            "autonomous market exchange cannot give and receive the same goods"
+        );
+    }
+
+    #[tokio::test]
     async fn incoming_market_window_exchange_requires_real_payment_and_commits_durable_receipt() {
         use crate::bots::pursuits::market::Goods;
         let (mut w, store, ids, _) = fixture().await;
@@ -1199,11 +1378,12 @@ mod community_tests {
             let mut items = w.players[&id].character.items.clone();
             items[4..].fill(-1);
             if side == 0 {
-                items[4] = 0xa20;
+                // A LIFE overpays the quoted DEF.
+                items[4] = 0xae9;
             } else {
                 items[4..8].fill(0xa21);
             }
-            let plan = w.plan(id, items, None);
+            let plan = w.plan(id, items, None).unwrap();
             w.players.get_mut(&id).unwrap().pending = true;
             let revision = store
                 .exchange(
@@ -1220,6 +1400,7 @@ mod community_tests {
             w.finish_inventory(plan, Ok(revision)).unwrap();
         }
         w.name = "Nexus".into();
+        w.xml.template = Some("nexus".into());
         w.players.get_mut(&ids[1]).unwrap().controller = Controller::Autonomous;
         w.updates(ids[1], true).unwrap();
         let session = [-2, ids[1], w.players[&ids[1]].character.id];
@@ -1337,7 +1518,7 @@ mod community_tests {
             "another payload under the same receipt cannot authorize thanks"
         );
         w.finish_trade(plan, Ok(revisions)).unwrap();
-        assert_eq!(w.players[&ids[1]].character.items[4], 0xa20);
+        assert_eq!(w.players[&ids[1]].character.items[4], 0xae9);
         assert_eq!(
             w.players[&ids[0]]
                 .character

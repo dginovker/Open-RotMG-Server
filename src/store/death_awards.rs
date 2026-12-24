@@ -326,6 +326,73 @@ pub(super) fn history(db: &Connection, ch: &Character) -> Result<DeathHistory> {
     Ok(history)
 }
 
+// Shared by permanent death and the read-only living projection so both pay identical bonuses.
+pub(super) fn receipt(
+    db: &Connection,
+    ch: &mut Character,
+    content: &Content,
+) -> Result<DeathFameReceipt> {
+    ch.lifetime.level_assists =
+        ch.lifetime
+            .level_assists
+            .max(db.query_row(account_save::ASSIST_COUNT, [ch.id], |r| r.get::<_, u64>(0))?);
+    let history = history(db, ch)?;
+    let wallet = db
+        .query_row(
+            "SELECT balance,earned FROM account_fame WHERE account=?1",
+            [ch.account],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .context("account fame wallet missing")?;
+    let guild = guilds::membership(db, ch.account)?
+        .map(|m| {
+            db.query_row("SELECT fame,earned FROM guilds WHERE id=?1", [m.id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+        })
+        .transpose()?;
+    evaluate(
+        ch,
+        &ch.lifetime,
+        history,
+        content,
+        PayoutBalances { wallet, guild },
+    )
+}
+
+pub struct LivingDeathFame {
+    pub character: Character,
+    // None: an equipped resurrection item would be consumed instead of a permanent death.
+    pub receipt: Option<DeathFameReceipt>,
+}
+impl Store {
+    pub(crate) async fn living_death_fame(&self, account: i32) -> Result<Vec<LivingDeathFame>> {
+        let (content, base) = (self.content.clone(), self.legacy_base);
+        self.call(move |db| {
+            let mut q = db.prepare("SELECT json_set(stats,'$.id',id,'$.account',account) FROM characters WHERE account=?1 AND alive=1 ORDER BY id")?;
+            let rows = q
+                .query_map([account], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows.iter()
+                .map(|raw| {
+                    let mut character = decode_character(raw, base)?;
+                    ensure!(character.items.len() == 12, "invalid living equipment {}", character.id);
+                    let resurrects = character.items[..4].iter().try_fold(false, |any, kind| {
+                        Ok::<_, anyhow::Error>(
+                            any || (*kind != -1 && content.get(u16::try_from(*kind)?)?.resurrects),
+                        )
+                    })?;
+                    let receipt = (!resurrects)
+                        .then(|| receipt(db, &mut character, &content))
+                        .transpose()?;
+                    Ok(LivingDeathFame { character, receipt })
+                })
+                .collect()
+        })
+        .await
+    }
+}
+
 fn equipment_percent(ch: &Character, content: &Content) -> Result<u64> {
     ensure!(
         ch.items.len() == 12 && ch.fame >= 0,

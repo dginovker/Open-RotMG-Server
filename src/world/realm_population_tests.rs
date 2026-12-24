@@ -2,7 +2,7 @@ use super::*;
 
 fn directory(limit: usize) -> Directory {
     let data = std::path::Path::new("data");
-    Directory::test_with_seed(data, Arc::new(Content::load(data).unwrap()), limit, 1344).unwrap()
+    Directory::test_with_seed(data, Arc::new(crate::world::test_content()), limit, 1344).unwrap()
 }
 
 #[test]
@@ -12,7 +12,7 @@ fn pending_allocation_serializes_repeated_demand_and_reports_worker_failure() {
     d.issue(2, 2, 1).unwrap();
     let id = d.next_world;
     d.next_world += 1;
-    let world = d.make("realm-shore", "Realm", false, None).unwrap();
+    let world = d.make("realm", "Realm", false, None).unwrap();
     let (sender, receiver) = oneshot::channel();
     d.realm_population.preparing = Some((id, receiver));
     for _ in 0..10 {
@@ -39,7 +39,7 @@ fn pending_allocation_serializes_repeated_demand_and_reports_worker_failure() {
 #[test]
 fn initial_entry_holds_block_retirement_handoff_to_presence_and_release_on_error() {
     let mut d = directory(2);
-    d.issue(1, 1, 1).unwrap();
+    let (_, key, _) = d.issue(1, 1, 1).unwrap();
     let t = d.clock.now();
     d.realm_population_step(t);
     let first = d.hold_initial_entry(-3).unwrap().unwrap();
@@ -67,6 +67,7 @@ fn initial_entry_holds_block_retirement_handoff_to_presence_and_release_on_error
     })();
     assert!(failed.is_err());
     assert_eq!(d.realm_dependencies(-3), 0);
+    d.cancel_admission(1, key).unwrap();
     d.realm_population_step(t + IDLE_GRACE * 2);
     d.realm_population_step(t + IDLE_GRACE * 3);
     assert!(!d.worlds.contains_key(&-3));
@@ -84,7 +85,7 @@ async fn initial_selection_and_hold_are_atomic_with_coordinator_retirement() {
     let h = Handle::spawn(d);
     let hold = h
         .directory(move |d| {
-            let id = d.initial(-3)?;
+            let id = d.initial(-3, 0)?;
             assert_eq!(id, -3);
             let hold = d.hold_initial_entry(id)?.unwrap();
             d.cancel_admission(1, key)?;
@@ -145,7 +146,7 @@ fn entrance_lease_requires_every_closed_hidden_condition_and_valid_metadata() {
     );
     let cycle = &mut d.endgame.realms.get_mut(&-3).unwrap().cycle;
     for root in cycle.remaining.clone() {
-        assert!(cycle.defeated(root, 0));
+        assert!(cycle.resolve(root, 0));
     }
     assert!(!d.realm_entrance_reserves_position(portal).unwrap());
     assert_ne!(
@@ -205,9 +206,8 @@ fn entrance_lease_requires_every_closed_hidden_condition_and_valid_metadata() {
 
 #[test]
 fn closed_hidden_predecessors_release_space_without_deleting_owned_entities() {
-    let data = std::path::Path::new("data");
-    let content = Arc::new(Content::load(data).unwrap());
-    let mut d = Directory::prepared(data, content, 16, 1344, 8).unwrap();
+    let content = Arc::new(crate::world::test_content());
+    let mut d = Directory::fixture(content, 16, 1344, Some(1344), 8).unwrap();
     let origins: Vec<_> = d.endgame.realms.keys().copied().collect();
     let mut holds = Vec::new();
     let mut bindings = Vec::new();
@@ -220,7 +220,7 @@ fn closed_hidden_predecessors_release_space_without_deleting_owned_entities() {
         holds.push(d.hold_initial_entry(*origin).unwrap().unwrap());
         let record = d.endgame.realms.get_mut(origin).unwrap();
         for root in record.cycle.remaining.clone() {
-            assert!(record.cycle.defeated(root, 0));
+            assert!(record.cycle.resolve(root, 0));
         }
         d.worlds.get_mut(origin).unwrap().admission_open = false;
         bindings.push((*origin, record.portal.unwrap()));
@@ -282,7 +282,12 @@ fn eight_current_slots_refuse_growth_even_when_closed_without_rerouting() {
     d.coordinator_step();
     assert_eq!(d.current_realm_count(), 8);
     assert!(d.realm_population.preparing.is_none());
-    assert!(d.initial(-3).unwrap_err().to_string().contains("capacity"));
+    assert!(
+        d.initial(-3, 0)
+            .unwrap_err()
+            .to_string()
+            .contains("capacity")
+    );
     let names: BTreeSet<_> = d.endgame.realms.values().map(|r| r.name).collect();
     let slots: BTreeSet<_> = d.endgame.realms.values().map(|r| r.portal_slot).collect();
     assert_eq!(names.len(), 8);
@@ -308,7 +313,11 @@ fn continuous_dependency_free_grace_resets_on_dungeon_return_and_reservations() 
     d.realm_population_step(t + IDLE_GRACE - Duration::from_secs(1));
     assert!(d.worlds.contains_key(&-3));
     let dungeon = d
-        .instance("pirate-cave", None, Some(DungeonReturn::Realm(-3)))
+        .instance(
+            "pirate-cave",
+            None,
+            Some(d.dungeon_return_from(-3).unwrap()),
+        )
         .unwrap();
     assert_eq!(d.realm_dependencies(-3), 1);
     d.realm_population_step(t + IDLE_GRACE);
@@ -441,7 +450,7 @@ async fn finish_population_build(app: &crate::server::App) {
 }
 
 #[tokio::test]
-async fn ordinary_two_claimed_actors_in_distinct_72_capacity_realms_allocate_one_empty_spare() {
+async fn ordinary_two_claimed_actors_in_distinct_72_capacity_realms_do_not_allocate() {
     let app = population_app().await;
     let first = claimed_actor(&app, "population-first", -3).await;
     let second = claimed_actor(&app, "population-second", 1).await;
@@ -481,15 +490,15 @@ async fn ordinary_two_claimed_actors_in_distinct_72_capacity_realms_allocate_one
         .unwrap();
     close_actors(&app, vec![first, second]).await;
     assert!(
-        started,
-        "two ordinary claimants need an empty spare despite free hard capacity"
+        !started,
+        "two lightly occupied Realms already have capacity"
     );
-    assert_eq!(count, 3);
+    assert_eq!(count, 2);
     assert_eq!(
-        allocated, 1,
-        "queued concurrent demand must not duplicate allocation"
+        allocated, 0,
+        "queued demand must not create unnecessary Realms"
     );
-    assert_eq!(available, vec![(-3, 1), (1, 1), (next, 0)]);
+    assert_eq!(available, vec![(-3, 1), (1, 1)]);
 }
 
 #[tokio::test]
@@ -564,7 +573,7 @@ async fn coupled_global_72_claims_and_realm_72_hard_admission_remain_unchanged()
 }
 
 #[test]
-fn unexpired_admissions_request_empty_spare_despite_free_hard_capacity() {
+fn unexpired_admissions_do_not_request_growth_with_free_capacity() {
     let mut d = directory(72);
     d.issue(1, 1, -3).unwrap();
     d.issue(2, 2, 1).unwrap();
@@ -573,28 +582,44 @@ fn unexpired_admissions_request_empty_spare_despite_free_hard_capacity() {
     assert_eq!(d.available_realms(), vec![(-3, 1), (1, 1)]);
     d.coordinator_step();
     d.coordinator_step();
-    assert_eq!(d.current_realm_count(), 3);
-    assert_eq!(
-        d.available_realms().iter().filter(|(_, n)| *n == 0).count(),
-        1
-    );
+    assert_eq!(d.current_realm_count(), 2);
+    assert!(d.realm_population.preparing.is_none());
+    assert_eq!(d.available_realms(), vec![(-3, 1), (1, 1)]);
 }
 
 #[test]
-fn eight_current_slots_keep_free_hard_admission_when_empty_spare_target_is_unmet() {
+fn forty_scattered_admissions_do_not_multiply_realms() {
     let mut d = directory(72);
-    let mut account = 1;
-    for expected in 3..=8 {
-        for (id, occupancy) in d.available_realms() {
-            if occupancy == 0 {
-                d.issue(account, account, id).unwrap();
-                account += 1;
-            }
-        }
+    let next = d.next_world;
+    for account in 1..=40 {
+        d.issue(account, account, if account % 2 == 0 { -3 } else { 1 })
+            .unwrap();
         d.coordinator_step();
-        d.coordinator_step();
-        assert_eq!(d.current_realm_count(), expected);
+        assert_eq!(d.current_realm_count(), 2);
+        assert!(d.realm_population.preparing.is_none());
+        assert_eq!(d.next_world, next);
     }
+    assert_eq!(d.available_realms(), vec![(-3, 20), (1, 20)]);
+}
+
+#[test]
+fn eight_current_slots_keep_free_hard_admission_without_an_empty_spare() {
+    let mut d = directory(72);
+    for id in 2..=7 {
+        let world = d.make("realm", "Realm", false, None).unwrap();
+        let mut record = endgame::RealmRecord::new(
+            crate::endgame::RealmCycle::new(world.hero_identities()).unwrap(),
+            d.tick * 50,
+            d.clock.now(),
+            Arc::new(id.into()),
+        );
+        record.portal_slot = id as usize;
+        record.name = id as usize;
+        record.portal = Some(d.install_realm_portal(id as usize).unwrap());
+        d.worlds.insert(id, world);
+        d.endgame.realms.insert(id, record);
+    }
+    let mut account = 1;
     for (id, occupancy) in d.available_realms() {
         if occupancy == 0 {
             d.issue(account, account, id).unwrap();
@@ -604,9 +629,9 @@ fn eight_current_slots_keep_free_hard_admission_when_empty_spare_target_is_unmet
     let next = d.next_world;
     for _ in 0..3 {
         d.coordinator_step();
-        assert_eq!(d.realm_population.bound_reported, Some("empty_spare"));
+        assert_eq!(d.realm_population.bound_reported, None);
         assert_eq!(d.available_realms().len(), 8);
-        assert!(d.initial(-3).is_ok());
+        assert!(d.initial(-3, 0).is_ok());
         assert!(d.realm_population.preparing.is_none());
         assert_eq!(d.next_world, next);
     }
@@ -616,7 +641,7 @@ fn eight_current_slots_keep_free_hard_admission_when_empty_spare_target_is_unmet
     }
     d.coordinator_step();
     assert_eq!(d.realm_population.bound_reported, Some("closed"));
-    assert!(d.initial(-3).is_err());
+    assert!(d.initial(-3, 0).is_err());
     assert_eq!(d.current_realm_count(), 8);
     assert!(d.realm_population.preparing.is_none());
 }
@@ -678,7 +703,7 @@ fn token_closed_realms_keep_closure_identity_and_allocate_an_admissible_spare() 
     d.realm_population_step(t + IDLE_GRACE * 2);
     assert_eq!(d.current_realm_count(), 3);
     assert_eq!(d.available_realms(), vec![(next, 0)]);
-    assert!(d.initial(-3).is_ok());
+    assert!(d.initial(-3, 0).is_ok());
     for realm in [-3, 1] {
         assert!(
             d.worlds.contains_key(&realm),
@@ -690,4 +715,87 @@ fn token_closed_realms_keep_closure_identity_and_allocate_an_admissible_spare() 
         ));
         assert!(d.endgame.realms[&realm].replacement.is_none());
     }
+}
+
+#[test]
+fn recent_cheaters_only_enter_the_least_populated_realm() {
+    use crate::content::reviews::{Review, days_ago};
+    let data = std::path::Path::new("data");
+    let mut content = test_content();
+    content.reviewed_accounts = crate::content::reviews::Reviews::new(vec![
+        Review {
+            account: 7,
+            reviewed_on: days_ago(6),
+        },
+        Review {
+            account: 8,
+            reviewed_on: days_ago(7),
+        },
+    ]);
+    let mut d = Directory::test_with_seed(data, Arc::new(content), 72, 1344).unwrap();
+    let realms = d.available_realms();
+    assert!(realms.len() >= 2, "{realms:?}");
+    let busy = realms[0].0;
+    for account in 100..103 {
+        d.issue(account, account, busy).unwrap();
+    }
+    let quietest = d
+        .available_realms()
+        .into_iter()
+        .min_by_key(|(id, occupancy)| (*occupancy, *id))
+        .unwrap()
+        .0;
+    assert_ne!(quietest, busy);
+    for _ in 0..20 {
+        assert_eq!(d.initial(-3, 7).unwrap(), quietest);
+    }
+    assert!(
+        (0..40).any(|_| d.initial(-3, 8).unwrap() == busy),
+        "a mark from 7 days ago no longer limits the Realm"
+    );
+    let mut ch = Character::fresh(d.content.get(crate::content::WIZARD).unwrap()).unwrap();
+    ch.id = 70;
+    ch.account = 7;
+    let player = d.worlds.get_mut(&-2).unwrap().enter(ch, None).unwrap();
+    let pos = d.worlds[&-2].players[&player].pos;
+    for (realm, admitted) in [(busy, false), (quietest, true)] {
+        let portal = d.endgame.realms[&realm].portal.unwrap();
+        d.worlds
+            .get_mut(&-2)
+            .unwrap()
+            .entities
+            .get_mut(&portal)
+            .unwrap()
+            .pos = pos;
+        let result = d.destination(player, Some(portal));
+        assert_eq!(result.is_ok(), admitted, "{realm}: {result:?}");
+    }
+}
+
+#[test]
+fn easy_shortcuts_reach_the_owned_vault_and_most_populated_realm() {
+    let mut d = directory(72);
+    let busy = d.available_realms()[1].0;
+    for account in 100..103 {
+        d.issue(account, account, busy).unwrap();
+    }
+    let mut ch = Character::fresh(d.content.get(crate::content::WIZARD).unwrap()).unwrap();
+    ch.id = 70;
+    ch.account = 7;
+    let player = d.worlds.get_mut(&-2).unwrap().enter(ch, None).unwrap();
+    assert_eq!(d.shortcut(player, false).unwrap(), (7, 70, busy));
+    let vault = d.shortcut(player, true).unwrap().2;
+    assert_eq!(d.worlds[&vault].owner, Some(7));
+}
+
+#[test]
+fn each_tutorial_entry_gets_a_fresh_private_instance() {
+    let mut d = directory(8);
+    let first = d.entry(-1, 7).unwrap();
+    let second = d.entry(-1, 7).unwrap();
+    assert!(first > 0 && second > 0 && first != second);
+    for id in [first, second] {
+        assert_eq!(d.worlds[&id].name, "Tutorial");
+    }
+    assert_eq!(d.entry(-2, 7).unwrap(), -2);
 }

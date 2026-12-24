@@ -37,14 +37,15 @@ impl Market {
             || self.trade.is_some()
             || self.reserved_bargain()
             || v.elapsed_ms < self.next_request_ms
-            || v.map.name != "Nexus"
+            || v.map.template.as_deref() != Some("nexus")
             || !super::super::settled(v)
         {
             return;
         }
         if let Some(p) = v.objects.iter().find(|p| {
             p.name == name
-                && p.account.is_some()
+                && p.account
+                    .is_some_and(|a| !v.recent_market_peers.contains(&a))
                 && p.hp > 0
                 && !p.equipped.is_empty()
                 && v.position.distance(p.position) < 2.
@@ -76,10 +77,11 @@ impl Market {
             return Ok(None);
         };
         let valid = g.session == [v.session.world, v.session.player, v.session.character]
-            && v.map.name == "Nexus"
+            && v.map.template.as_deref() == Some("nexus")
             && super::super::settled(v)
             && v.elapsed_ms < g.until
             && v.character.hp * 4 >= v.character.stats[0] * 3
+            && !v.recent_market_peers.contains(&g.account)
             && !self.reserved_bargain();
         let peer = v.objects.iter().find(|p| {
             p.id == g.player && p.account == Some(g.account) && p.name == g.name && p.hp > 0
@@ -162,11 +164,8 @@ impl Market {
         if empty && v.clock_at < t.empty_offer_until {
             return Ok(None);
         }
-        let compatible = t.offers[1]
-            .iter()
-            .enumerate()
-            .all(|(i, b)| !*b || (i >= 4 && t.items[1][i] == q[1].kind))
-            && t.offers[1].iter().filter(|b| **b).count() == usize::from(q[1].quantity);
+        let compatible = pays(c, &q[1], &t.items[1], &t.offers[1])
+            && free + usize::from(q[0].quantity) >= t.offers[1].iter().filter(|b| **b).count();
         if !compatible && v.time_ms >= t.ready && v.clock_at >= t.ready_at {
             tracing::info!(
                 account = v.session.account,
@@ -178,8 +177,13 @@ impl Market {
                 },
                 "market incoming exchange refused"
             );
-            let peer = (g.player, g.account, g.name.clone());
-            self.respond(v, peer, ReplyKind::Counter(q), c)?;
+            // Footage, 2011-2013: most sellers closed a bad window without a word; some said "nty".
+            if style(&self.name) % 5 < 2 {
+                self.queue(
+                    format!("nty need {}", goods_text(&q[1], c)?),
+                    Channel::Local,
+                );
+            }
             return Ok(Some(TradeAction::Cancel));
         }
         Ok(

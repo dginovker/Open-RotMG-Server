@@ -27,6 +27,7 @@ mod intentions;
 
 mod bands;
 pub(crate) use bands::REMEMBERED as REMEMBERED_GODLANDS;
+mod holiday;
 mod persona;
 mod plan;
 mod progression;
@@ -34,6 +35,8 @@ pub(crate) mod pursuits;
 #[cfg(test)]
 mod quest_tests;
 mod quests;
+#[cfg(test)]
+mod trial_tests;
 
 mod realms;
 
@@ -270,12 +273,22 @@ struct Brain {
     goal: Goal,
     rng: rand::rngs::StdRng,
     heading: f32,
+    /// The way this farmer travels the Godlands, kept between legs and taken from those it follows.
+    course: f32,
+    /// When this player last fought, looted or followed someone.
+    engaged: u64,
     steering: Option<(i32, f32)>,
     /// The kept journey and its distance-proportional deadline (ms).
     /// The trip being followed: its goal, deadline and the destination chosen when it started.
     travel: Option<(Goal, u64, Pos)>,
-    /// Hunt/Fight targets whose approach failed, until a time (ms); moving targets defeat tile exclusion.
+    // The far target can outlive the bounded waypoint in Goal::Explore.
+    nexus_explore_objective: Option<TilePoint>,
+    /// Targets whose approach failed, until a time (ms); moving enemies defeat tile exclusion.
     unreachable: BTreeMap<i32, u64>,
+    /// The kept cover wall, its last seen HP and when the attempt expires unless that HP drops.
+    breaking: Option<(i32, i32, u64)>,
+    loot_crossing: Option<i32>,
+    hazard_movement: Option<Arc<Grid>>,
     last_aim: u64,
     previous: Pos,
     stationary: u64,
@@ -289,6 +302,7 @@ struct Brain {
     edge: Option<(TilePoint, TilePoint)>,
     next_snapshot: u64,
     cover: BTreeMap<TilePoint, bool>,
+    breakable: BTreeSet<TilePoint>,
     visits: BTreeMap<(i16, i16), u64>,
     companion: Option<i32>,
     calls: calls::Calls,
@@ -311,9 +325,13 @@ struct Brain {
     finishing_since: Option<u64>,
     /// Last logged Realm quest and whether it was worth joining.
     quest_interest: Option<(i32, bool)>,
+    holiday: holiday::Holiday,
     last_encounter: u64,
     navigation: Option<Arc<Grid>>,
     navigation_version: Option<(u64, u64)>,
+    ground_hazards: BTreeMap<TilePoint, i32>,
+    ground_protection: BTreeSet<TilePoint>,
+    crossable_hazards: BTreeSet<TilePoint>,
     navigation_blockers: BTreeSet<TilePoint>,
     navigation_removed: BTreeSet<TilePoint>,
     navigation_rebuilds: u64,
@@ -360,9 +378,15 @@ impl Brain {
             goal: Goal::Wait,
             rng,
             heading,
+            course: heading,
+            engaged: view.time_ms,
             steering: None,
             travel: None,
+            nexus_explore_objective: None,
             unreachable: BTreeMap::new(),
+            breaking: None,
+            loot_crossing: None,
+            hazard_movement: None,
             last_aim: 0,
             previous: view.position,
             stationary: view.tick,
@@ -373,6 +397,7 @@ impl Brain {
             edge: None,
             next_snapshot: 0,
             cover: BTreeMap::new(),
+            breakable: BTreeSet::new(),
             visits: BTreeMap::new(),
             companion: None,
             calls: calls::Calls::default(),
@@ -384,7 +409,7 @@ impl Brain {
             tracks: BTreeMap::new(),
             next_teleport: 0,
             plan: plan::Plan::default(),
-            nexus_until: if view.map.name == "Nexus" {
+            nexus_until: if view.map.template.as_deref() == Some("nexus") {
                 view.time_ms + 10000
             } else {
                 0
@@ -396,9 +421,13 @@ impl Brain {
             next_train_call: 0,
             finishing_since: None,
             quest_interest: None,
+            holiday: holiday::Holiday::default(),
             last_encounter: view.time_ms,
             navigation: None,
             navigation_version: None,
+            ground_hazards: BTreeMap::new(),
+            ground_protection: BTreeSet::new(),
+            crossable_hazards: BTreeSet::new(),
             navigation_blockers: BTreeSet::new(),
             navigation_removed: BTreeSet::new(),
             navigation_rebuilds: 0,
@@ -426,6 +455,10 @@ impl Brain {
         r.utf()?;
         r.done()?;
         self.receive_call(view, content, actor, &name, &recipient, &text)?;
+        if actor != self.session.1 && recipient.is_empty() {
+            self.holiday
+                .heard(view, actor, &text, persona::seed(self.profile.identity));
+        }
         if legacy_invitations
             && actor > 0
             && actor != self.session.1
@@ -459,6 +492,20 @@ impl Brain {
             center(*point).distance(v.position) >= 19. || observed.contains_key(point)
         });
         self.cover.extend(observed);
+        if !matches!(v.map.name.as_str(), "Realm" | "Nexus" | "Vault") {
+            // Walls the bot may need to dig through; unlike `cover` this keeps enemy-flagged ones, until seen gone.
+            let seen: BTreeSet<_> = v
+                .objects
+                .iter()
+                .filter(|o| {
+                    o.blocks && content.objects[&o.kind].destructible && progression::vulnerable(o)
+                })
+                .map(|o| tile(o.position))
+                .collect();
+            self.breakable
+                .retain(|point| center(*point).distance(v.position) >= 19. || seen.contains(point));
+            self.breakable.extend(seen);
+        }
         let full_occupy: BTreeSet<_> = self
             .cover
             .iter()
@@ -493,9 +540,7 @@ impl Brain {
                 }
             }
         }
-        // Live: lava killed 16 level 20s a day; bots routed through it like ordinary slow ground.
-        blockers.extend(hazards_near(v, content, 12).filter(|p| *p != tile(v.position)));
-        if self.mind.events.knows_blue && v.map.name == "Mad Lab" {
+        if self.mind.events.knows_blue && v.map.template.as_deref() == Some("mad-lab") {
             for pool in v.objects.iter().filter(|p| {
                 p.kind == crate::dungeon::lab::HEXXER
                     && ((v.position.x as i32 - p.position.x as i32).abs() >= 2
@@ -512,6 +557,27 @@ impl Brain {
         }
         let version = v.tiles.version();
         let terrain_changed = self.navigation_version != Some(version);
+        if terrain_changed {
+            self.ground_hazards = v
+                .tiles
+                .iter()
+                .filter_map(|t| Some(((t.x, t.y), content.hazards.get(&t.ground)?.max)))
+                .collect();
+        }
+        self.ground_protection = v
+            .objects
+            .iter()
+            .filter(|o| content.objects[&o.kind].protects_ground)
+            .map(|o| tile(o.position))
+            .collect();
+        let here = tile(v.position);
+        self.crossable_hazards = self
+            .ground_hazards
+            .keys()
+            .filter(|p| **p != here && !self.ground_protection.contains(p) && !blockers.contains(p))
+            .copied()
+            .collect();
+        blockers.extend(&self.crossable_hazards);
         let obstacles_changed = self.navigation_blockers != blockers;
         let terrain_reusable = self
             .navigation
@@ -587,6 +653,148 @@ impl Brain {
         self.navigation = Some(grid.clone());
         grid
     }
+    fn hazardous_grid(&self, grid: &Grid) -> Grid {
+        let mut grid = grid.clone();
+        for point in self
+            .crossable_hazards
+            .intersection(&self.navigation_removed)
+        {
+            grid.walkable.insert(*point);
+        }
+        grid
+    }
+    fn leave_hazard(
+        &mut self,
+        v: &PlayerView,
+        grid: &Grid,
+        decision: &mut Decision,
+    ) -> Result<bool> {
+        let (x, y) = tile(v.position);
+        if !self.ground_hazards.contains_key(&(x, y)) || self.ground_protection.contains(&(x, y)) {
+            return Ok(false);
+        }
+        let shore = (x - 8..=x + 8)
+            .flat_map(|x| (y - 8..=y + 8).map(move |y| (x, y)))
+            .filter(|p| *p != (x, y) && grid.walkable.contains(p))
+            .map(center)
+            .min_by(|a, b| a.distance(v.position).total_cmp(&b.distance(v.position)))
+            .context("standing in damaging ground with no known safe tile within 8")?;
+        decision.goal = Goal::Dodge;
+        decision.movement = Some(shore);
+        self.hazard_movement = Some(Arc::new(self.hazardous_grid(grid)));
+        Ok(true)
+    }
+    /// The boss is the point of a dungeon, so a blocked route never sets it aside; Break and Explore are the fallback.
+    fn dungeon_quest(v: &PlayerView, id: i32) -> bool {
+        !matches!(v.map.name.as_str(), "Realm" | "Nexus" | "Vault") && v.quest == Some(id)
+    }
+    /// Dungeon boss hunt: the cheapest route through remembered breakable cover. Err digs the next wall.
+    fn cover_route(
+        &self,
+        v: &PlayerView,
+        content: &Content,
+        grid: &Grid,
+        destination: Pos,
+        range: f32,
+        passes_cover: bool,
+    ) -> Option<Result<Pos, Decision>> {
+        let (path, _) = grid.cover_path(tile(v.position), tile(destination), &self.breakable)?;
+        let walk = path
+            .iter()
+            .take_while(|p| grid.walkable.contains(p))
+            .count();
+        if walk > 0 {
+            return Some(Ok(grid.next(v.position, center(path[walk.min(5) - 1]))?));
+        }
+        let wall = path[0];
+        self.breakable.contains(&wall).then_some(())?;
+        progression::clear_cover(
+            v,
+            content,
+            grid,
+            destination,
+            range,
+            passes_cover,
+            &self.goal,
+            &self.unreachable,
+            Some(wall),
+        )
+        .map(Err)
+    }
+    /// Keeping a Break target past walls that come into view can otherwise circle one wall forever.
+    fn expire_cover_attempt(&mut self, v: &PlayerView) {
+        const ATTEMPT_MS: u64 = 20_000;
+        let Goal::Break(id) = self.goal else {
+            // Hunt steps and brief upkeep pauses can interrupt attempts at the same wall.
+            // A pause longer than another attempt window starts the next attempt afresh.
+            if !matches!(self.goal, Goal::Hunt(_) | Goal::Wait)
+                || self
+                    .breaking
+                    .is_some_and(|(_, _, until)| v.time_ms >= until + ATTEMPT_MS)
+            {
+                self.breaking = None;
+            }
+            return;
+        };
+        let Some(hp) = v.objects.iter().find(|o| o.id == id).map(|o| o.hp) else {
+            return;
+        };
+        match self.breaking {
+            Some((kept, seen, until)) if kept == id && hp >= seen && v.time_ms >= until => {
+                self.unreachable.insert(id, v.time_ms + 300_000);
+                self.breaking = None;
+                tracing::info!(
+                    player = v.session.player,
+                    wall = id,
+                    hp,
+                    "autonomous cover attempt expired without damage; set aside"
+                );
+            }
+            Some((kept, seen, _)) if kept == id && hp >= seen => {}
+            _ => self.breaking = Some((id, hp, v.time_ms + ATTEMPT_MS)),
+        }
+    }
+    fn loot_crossing_step(
+        &mut self,
+        v: &PlayerView,
+        grid: &Grid,
+        bag: i32,
+        to: Pos,
+    ) -> Option<Pos> {
+        let hazardous = self.hazardous_grid(grid);
+        let path = hazardous.path(tile(v.position), tile(to));
+        let (hazard_tiles, expected_damage) = path
+            .iter()
+            .flatten()
+            .filter(|p| !self.ground_protection.contains(p))
+            .filter_map(|p| self.ground_hazards.get(p))
+            .fold((0, 0), |(tiles, damage), max| (tiles + 1, damage + max));
+        let affordable = hazard_tiles > 0 && v.character.hp - expected_damage >= half_hp(v);
+        let step = path
+            .filter(|_| affordable)
+            .and_then(|path| hazardous.path_step(v.position, *path.last()?));
+        if step.is_none() || self.loot_crossing != Some(bag) {
+            tracing::info!(
+                player = v.session.player,
+                bag,
+                hazard_tiles,
+                expected_damage,
+                hp = v.character.hp,
+                max_hp = v.character.stats[0],
+                outcome = if step.is_some() {
+                    "started"
+                } else {
+                    "declined"
+                },
+                "autonomous loot hazard crossing"
+            );
+        }
+        if step.is_some() {
+            self.loot_crossing = Some(bag);
+            self.hazard_movement = Some(Arc::new(hazardous));
+        }
+        step
+    }
     fn decide(&mut self, v: &PlayerView, content: &Content) -> Result<Decision> {
         ensure!(
             self.session == (v.session.world, v.session.player, v.session.character),
@@ -611,10 +819,14 @@ impl Brain {
         ensure!(
             v.projectiles
                 .iter()
-                .all(|b| b.speed > 0. && b.lifetime_ms > 0.),
+                .all(|b| b.speed >= 0. && b.lifetime_ms > 0.),
             "projectile trajectory cannot be inferred from observation"
         );
         self.last_tick = Some(v.tick);
+        self.hazard_movement = None;
+        if v.character.hp < half_hp(v) {
+            self.loot_crossing = None;
+        }
         if v.time_ms >= self.nexus_until {
             self.nexus_spot = None;
         }
@@ -641,7 +853,7 @@ impl Brain {
             self.blocked.insert(tile(destination), v.tick + excluded);
             tracing::warn!(player=v.session.player,tick=v.tick,goal=?self.goal,x=destination.x,y=destination.y,repeats=*repeats,excluded,"autonomous route made no progress; temporarily excluded");
             // Login crowds briefly wedge bots on the Nexus spawn; only a stall elsewhere is a loop.
-            if v.map.name != "Nexus" {
+            if v.map.template.as_deref() != Some("nexus") {
                 self.plan.record(
                     plan::now(),
                     plan::Kind::Aborted,
@@ -654,7 +866,11 @@ impl Brain {
         }
         self.snapshot_stalled_travel(v);
         self.previous = v.position;
-        self.visits.insert(tile(v.position), v.tick);
+        let here = tile(v.position);
+        self.visits.insert(here, v.tick);
+        if self.nexus_explore_objective == Some(here) {
+            self.nexus_explore_objective = None;
+        }
         let decision = Decision {
             goal: Goal::Wait,
             movement: None,
@@ -674,6 +890,12 @@ impl Brain {
         if activity != Activity::Adventure {
             self.steering = None;
             self.travel = None;
+        }
+        if self
+            .loot_crossing
+            .is_some_and(|id| decision.goal != Goal::Loot(id))
+        {
+            self.loot_crossing = None;
         }
         if decision.aim.is_some() {
             self.last_aim = v.time_ms;
@@ -698,7 +920,7 @@ impl Brain {
                 v,
                 content,
                 activity,
-                cctv::reason(activity, &decision, v, content),
+                self.reason(activity, &decision, v, content),
                 self.plan.step.as_ref(),
             );
         Ok(decision)
@@ -746,21 +968,47 @@ impl Brain {
     fn ambitious(&self) -> bool {
         self.profile.recovery < 0.45
     }
+    fn prefers_godlands(&self, v: &PlayerView) -> bool {
+        v.character.level == 20
+            && self.crowd.bands.limit == 4
+            && !quests::hunts_quests(&self.profile)
+    }
+    fn farms_godlands(&self, v: &PlayerView) -> bool {
+        v.map.template.as_deref() == Some("realm") && self.prefers_godlands(v)
+    }
     fn quest_appeal(
         &self,
         v: &PlayerView,
         content: &Content,
         quest: &crate::world::view::VisibleObject,
     ) -> Option<quests::Appeal> {
-        (v.map.name == "Realm" && v.character.level == 20 && v.quest == Some(quest.id)).then(|| {
-            quests::appeal(
-                &self.profile,
-                content,
-                quest.kind,
-                self.crowd.near(v, quest.position),
-                self.plan.last_progress,
-            )
-        })
+        (v.map.template.as_deref() == Some("realm")
+            && v.character.level == 20
+            && v.quest == Some(quest.id)
+            && (!self.farms_godlands(v)
+                || bands::in_godlands(v, quest.position)
+                || quest.position.distance(v.position) <= 40.))
+            .then(|| {
+                quests::appeal(
+                    &self.profile,
+                    content,
+                    quest.kind,
+                    self.crowd.near(v, quest.position),
+                    holiday::wanted(content, self.holiday.date, quest.kind, |k| self.owns(v, k)),
+                )
+            })
+    }
+    fn owns(&self, v: &PlayerView, kind: u16) -> bool {
+        v.character.items.contains(&i32::from(kind)) || self.mind.market.vault_holds(kind)
+    }
+    fn reason(&self, activity: Activity, d: &Decision, v: &PlayerView, c: &Content) -> String {
+        let doing = cctv::reason(activity, d, v, c);
+        match (&d.goal, self.holiday.hunting) {
+            (Goal::Hunt(_), Some(item)) => {
+                format!("{doing} (holiday: wants {})", holiday::name(c, item))
+            }
+            _ => doing,
+        }
     }
     fn set_activity(&mut self, v: &PlayerView, activity: Activity) {
         if activity != self.activity {
@@ -795,7 +1043,6 @@ impl Brain {
         }
         let reserved = self.mind.market.reserves_stock();
         let inspecting = self.mind.inspecting(v, content);
-        let perception = combat::Perception::of(&self.mind.cognition);
         let equipment = if decision.item.is_none() && !reserved {
             self.mind.assess(v, content)?
         } else {
@@ -822,6 +1069,7 @@ impl Brain {
                     && !(o.kind == crate::dungeon::manor::KAGE && o.hp >= o.max_hp)
             })
             .collect();
+        let perception = combat::Perception::of(&self.mind.cognition);
         let nearest = enemies.iter().min_by(|a, b| {
             a.position
                 .distance(v.position)
@@ -903,10 +1151,10 @@ impl Brain {
         let pressed = enemies
             .iter()
             .any(|e| e.position.distance(v.position) < 15.);
+        // A wounded player stays out of reach while enemies are in sight instead of walking back into them.
         let retreat = outmatched
-            || pressed
-                && (v.tick < self.recover_until
-                    || (matches!(self.goal, Goal::Recover) && hp < healthy));
+            || v.tick < self.recover_until && !enemies.is_empty()
+            || pressed && matches!(self.goal, Goal::Recover) && hp < healthy;
         let avoid: Vec<_> = enemies
             .iter()
             .filter(|enemy| !retreat && !progression::can_fight(v, content, enemy))
@@ -924,7 +1172,7 @@ impl Brain {
             .events
             .remedy(v)
             .filter(|blue| grid.next(v.position, blue.position).is_some());
-        if events::shared(&v.map.name) {
+        if events::shared(v.map.template.as_deref()) {
             tracing::info!(
                 account = v.session.account,
                 character = v.session.character,
@@ -941,7 +1189,7 @@ impl Brain {
                 "autonomous event safety observation"
             );
         }
-        let s = Scene {
+        let mut s = Scene {
             nearest: nearest.copied(),
             quarry: quarry.copied(),
             enemies,
@@ -960,9 +1208,40 @@ impl Brain {
         if self.reflex(v, content, &s, &mut decision)? {
             return Ok((Activity::Survive, decision));
         }
+        if self.farms_godlands(v)
+            && let Some(target) = combat::construct_focus(&s.enemies)
+            && bands::in_godlands(v, v.position)
+            && self.crowd.near(v, v.position) >= 2
+        {
+            s.perception.construct = Some(target.id);
+        }
         let (activity, mut decision) =
             self.choose(v, content, &s, decision, now, reserved, equipping)?;
+        if self
+            .loot_crossing
+            .is_some_and(|id| decision.goal != Goal::Loot(id))
+            && decision.journey.is_none()
+            && self.leave_hazard(v, &s.grid, &mut decision)?
+        {
+            return Ok((Activity::Survive, decision));
+        }
         self.tactics(v, content, &s, &mut decision)?;
+        if decision.item.is_none() && decision.journey.is_none() && !reserved {
+            decision.item = self.holiday.celebrate(v, content);
+        }
+        // In a dungeon the reflex drinks only while retreating, so a hunt can sit at half health with potions unused.
+        if decision.item.is_none()
+            && s.health < 0.5
+            && v.quest.is_some_and(|id| Self::dungeon_quest(v, id))
+            && let Some((slot, heal)) = combat::health_potion(v, content)
+            && v.character.stats[0] - v.character.hp >= heal
+        {
+            decision.item = Some(Action::Use {
+                slot,
+                x: v.position.x,
+                y: v.position.y,
+            });
+        }
         Ok((activity, decision))
     }
     /// Live: dodging replaced the plan for 35-40% of level-20 decisions, so trips stalled; tactics now run under it.
@@ -976,6 +1255,29 @@ impl Brain {
         if !s.threatened {
             return Ok(());
         }
+        // Standing still can be threatened even when the hunter's held route already dodges the shot.
+        // A healthy dungeon boss hunt keeps its route step too: with a dozen snakes near, dodging alone never leaves the room.
+        if (v.map.template.as_deref() == Some("realm")
+            || s.health >= 0.5
+                && matches!(decision.goal, Goal::Hunt(id) if Self::dungeon_quest(v, id)))
+            && matches!(decision.goal, Goal::Hunt(_))
+            && self
+                .travel
+                .as_ref()
+                .is_some_and(|(goal, _, _)| *goal == decision.goal)
+            && v.throws.is_empty()
+            && let Some(step) = decision.movement.and_then(|waypoint| {
+                runtime::held_movement(
+                    &s.grid,
+                    v.position,
+                    waypoint,
+                    combat::held_distance(v, self.profile.reaction),
+                )
+            })
+            && combat::clearance(v, step) >= self.mind.cognition.pickup_clearance
+        {
+            return Ok(());
+        }
         // Near the planned fight, keep weapon range from it; otherwise keep making way toward the plan.
         let engaged = s.enemies.iter().find(|e| {
             matches!(decision.goal, Goal::Fight(id) | Goal::Hunt(id) if id == e.id)
@@ -985,6 +1287,7 @@ impl Brain {
             Some(enemy) => Some((enemy.position, s.range)),
             None => decision.movement.map(|step| (step, 0.)),
         };
+        self.hazard_movement = None;
         decision.movement =
             combat::movement(v, &s.grid, &s.enemies, pull, false, &s.perception, None);
         if decision.aim.is_none()
@@ -1037,7 +1340,22 @@ impl Brain {
                 return Ok((Activity::Trade, market));
             }
         }
-        if (equipping && s.remedy.is_none()) || (v.map.name == "Vault" && s.inspecting) {
+        if (equipping && s.remedy.is_none())
+            || (v.map.template.as_deref() == Some("vault") && s.inspecting)
+        {
+            return Ok((Activity::Equip, decision));
+        }
+        if decision.item.is_none()
+            && !reserved
+            && v.map.template.as_deref() == Some("nexus")
+            && let Some(drop) = progression::discard(v, content, self.mind.future_class)?
+        {
+            tracing::info!(
+                account = v.session.account,
+                ?drop,
+                "junk left in a Nexus bag"
+            );
+            decision.item = Some(drop);
             return Ok((Activity::Equip, decision));
         }
         if self.plan.overdue(now) {
@@ -1061,7 +1379,7 @@ impl Brain {
                     self.errand(owner, v, content, s, &decision)?
                 {
                     self.plan
-                        .start(now, owner, cctv::reason(activity, &d, v, content));
+                        .start(now, owner, self.reason(activity, &d, v, content));
                     return Ok((activity, d));
                 }
             }
@@ -1071,8 +1389,12 @@ impl Brain {
             && s.nearest
                 .is_none_or(|e| e.position.distance(v.position) > 5.)
         {
-            decision.item =
-                progression::consume(v, content, &self.mind.market, self.mind.future_class)?;
+            decision.item = match self.holiday.pet_out(v, content) {
+                Some(pet) => Some(pet),
+                None => {
+                    progression::consume(v, content, &self.mind.market, self.mind.future_class)?
+                }
+            };
             if decision.item.is_some() {
                 return Ok((Activity::Consume, decision));
             }
@@ -1088,7 +1410,7 @@ impl Brain {
             self.stationary = v.tick;
             return Ok((Activity::Social, decision));
         }
-        if v.map.name == "Vault" && self.agreement.is_none() {
+        if v.map.template.as_deref() == Some("vault") && self.agreement.is_none() {
             if self.mind.social.trying_loadout(v) {
                 decision.aim = Some(Pos {
                     x: v.position.x + self.heading.cos() * 6.,
@@ -1106,7 +1428,10 @@ impl Brain {
         {
             return Ok((Activity::Social, social));
         }
-        if v.map.name == "Nexus" && self.agreement.is_none() && v.time_ms < self.nexus_until {
+        if v.map.template.as_deref() == Some("nexus")
+            && self.agreement.is_none()
+            && v.time_ms < self.nexus_until
+        {
             if decision.item.is_none()
                 && self.group.is_none()
                 && self.companion.is_none()
@@ -1172,13 +1497,13 @@ impl Brain {
         };
         Ok(match owner {
             plan::Owner::Trade => {
-                if !matches!(v.map.name.as_str(), "Nexus" | "Vault")
+                if !matches!(v.map.template.as_deref(), Some("nexus") | Some("vault"))
                     && (!peaceful || self.committed(v))
                 {
                     return Ok(Yield);
                 }
                 let started = self.plan.owner() == Some(owner);
-                if v.map.name == "Realm"
+                if v.map.template.as_deref() == Some("realm")
                     && s.health >= 0.75
                     && if started {
                         self.mind.market.sought
@@ -1232,10 +1557,10 @@ impl Brain {
                     || !self.mind.market.reserves_stock()
                         && !self.mind.market.vault_full()
                         && self.agreement.is_none()
-                        && progression::stash(v, content)?;
-                match v.map.name.as_str() {
+                        && progression::stash(v, content, self.mind.future_class)?;
+                match v.map.template.as_deref() {
                     _ if !due => Yield,
-                    "Vault" => {
+                    Some("vault") => {
                         match progression::bank(
                             v,
                             content,
@@ -1247,7 +1572,7 @@ impl Brain {
                             _ => Done("own Vault organized"),
                         }
                     }
-                    "Nexus" => match v.objects.iter().find(|p| p.kind == 0x720 && p.usable) {
+                    Some("nexus") => match v.objects.iter().find(|p| p.kind == 0x720 && p.usable) {
                         Some(portal) => {
                             let mut d = idle();
                             d.goal = Goal::Portal(portal.id);
@@ -1261,7 +1586,7 @@ impl Brain {
                         None if started => Abort("no usable Vault portal observed"),
                         None => Yield,
                     },
-                    "Realm"
+                    Some("realm")
                         if peaceful
                             && s.health >= 0.75
                             && (started
@@ -1433,23 +1758,27 @@ impl Brain {
             *remedy,
         );
         let (grid, perception) = (&s.grid, &s.perception);
-        let here = tile(v.position);
-        if hazards_near(v, content, 0).next().is_some() {
-            let hazards: BTreeSet<_> = hazards_near(v, content, 8).collect();
-            let shore = (here.0 - 8..=here.0 + 8)
-                .flat_map(|x| (here.1 - 8..=here.1 + 8).map(move |y| (x, y)))
-                .filter(|p| grid.walkable.contains(p) && !hazards.contains(p))
-                .min_by(|a, b| {
-                    center(*a)
-                        .distance(v.position)
-                        .total_cmp(&center(*b).distance(v.position))
-                })
-                .context("standing in damaging ground with no known safe tile within 8")?;
-            decision.goal = Goal::Dodge;
-            decision.movement = Some(center(shore));
+        if !self
+            .loot_crossing
+            .is_some_and(|id| v.objects.iter().any(|o| o.id == id))
+            && self.leave_hazard(v, grid, decision)?
+        {
             return Ok(true);
         }
         if retreat || threatened {
+            let hp = v.character.hp;
+            let incoming = combat::incoming(v);
+            let reachable =
+                nearest.is_some_and(|e| e.position.distance(v.position) < combat::OUT_OF_REACH);
+            // The next shots can land before the Nexus transfer commits, even after dodging the first volley.
+            let reserve = if incoming > 0 || retreat && reachable {
+                2 * s.hit
+            } else {
+                0
+            };
+            let risk = incoming + reserve;
+            let urgent = risk >= hp;
+            let retreat = retreat || urgent;
             let emergency = retreat || remedy.is_some();
             // Live: 32 of 32 sampled Recover frames never fired. A 2012 player backing off kept shooting.
             let opponent = combat::target(v, content, grid, enemies, range, s.passes_cover);
@@ -1462,7 +1791,7 @@ impl Brain {
                     Goal::Remedy(remedy.expect("emergency remedy").id)
                 };
             }
-            if emergency && pressured {
+            if retreat && reachable || remedy.is_some() && pressured {
                 let focus = if retreat {
                     nearest.map(|e| e.position)
                 } else if let Some(blue) = remedy {
@@ -1485,35 +1814,60 @@ impl Brain {
                     None,
                 );
             }
-            let held_heal = v
-                .character
-                .items
-                .iter()
-                .filter(|kind| **kind >= 0)
-                .any(|kind| content.objects[&(*kind as u16)].activate == "Heal");
-            let incoming = combat::incoming(v);
-            // A Nexus exit restarts the whole journey, so only a lethal hit or real overmatch justifies it.
+            let potion = combat::health_potion(v, content);
+            let mut healing = combat::selected_heal(v, content, decision.item.as_ref());
+            // Volleys can overlap during the time it takes to leave the Realm. An inventory action is not a heal.
+            if urgent
+                && hp + healing <= risk
+                && let Some((slot, heal)) = potion
+                && hp + heal.min(v.character.stats[0] - hp) > risk
+            {
+                decision.item = Some(Action::Use {
+                    slot,
+                    x: v.position.x,
+                    y: v.position.y,
+                });
+                healing = heal.min(v.character.stats[0] - hp);
+            }
             let escape =
                 if outmatched && nearest.is_some_and(|e| e.position.distance(v.position) < 4.) {
                     Some("near_outmatched")
-                } else if incoming >= v.character.hp {
-                    Some("lethal_volley")
-                } else if !held_heal && v.character.hp <= s.hit {
+                } else if urgent && hp + healing <= risk {
+                    Some(if incoming >= hp {
+                        "lethal_volley"
+                    } else if incoming > 0 {
+                        "volley_margin"
+                    } else {
+                        "under_fire_low_health"
+                    })
+                } else if potion.is_none() && hp <= s.hit && !urgent {
                     Some("next_hit_lethal")
                 } else {
                     None
                 };
             if let Some(reason) = escape
-                && decision.item.is_none()
-                && v.map.name != "Nexus"
+                && (urgent || decision.item.is_none())
+                && v.map.template.as_deref() != Some("nexus")
             {
+                if reason == "volley_margin" {
+                    v.volley_margin_ms
+                        .store(v.time_ms + 1, std::sync::atomic::Ordering::Relaxed);
+                }
                 tracing::info!(
                     account = v.session.account,
                     character = v.session.character,
+                    player = v.session.player,
+                    world = %v.map.name,
+                    world_ms = v.time_ms,
+                    level = v.character.level,
                     hp = v.character.hp,
                     max_hp = v.character.stats[0],
                     incoming,
+                    threats = ?combat::forecast_threats(v, content),
+                    damage_taken_3s = v.bot_damage_3s,
                     hit = s.hit,
+                    reserve,
+                    healing,
                     reason,
                     "autonomous recovery escape selected"
                 );
@@ -1522,28 +1876,16 @@ impl Brain {
                 decision.journey = Some(Journey::Nexus);
                 return Ok(true);
             }
-            if retreat {
-                for (slot, kind) in v
-                    .character
-                    .items
-                    .iter()
-                    .enumerate()
-                    .skip(4)
-                    .filter(|(_, k)| **k >= 0)
-                {
-                    let item = content.get(*kind as u16)?;
-                    if decision.item.is_none()
-                        && item.activate == "Heal"
-                        && v.character.stats[0] - v.character.hp >= (item.heal as f32 * 0.35) as i32
-                    {
-                        decision.item = Some(Action::Use {
-                            slot,
-                            x: v.position.x,
-                            y: v.position.y,
-                        });
-                        break;
-                    }
-                }
+            if retreat
+                && decision.item.is_none()
+                && let Some((slot, heal)) = potion
+                && v.character.stats[0] - hp >= (heal as f32 * 0.35) as i32
+            {
+                decision.item = Some(Action::Use {
+                    slot,
+                    x: v.position.x,
+                    y: v.position.y,
+                });
             }
             if retreat
                 && decision.item.is_none()
@@ -1576,6 +1918,7 @@ impl Brain {
         s: &Scene,
         mut decision: Decision,
     ) -> Result<Decision> {
+        self.expire_cover_attempt(v);
         let steering = self.steering.take();
         let (enemies, grid, perception) = (&s.enemies, &s.grid, &s.perception);
         let (nearest, quarry, range, health) = (s.nearest, s.quarry, s.range, s.health);
@@ -1585,9 +1928,19 @@ impl Brain {
             let (x, y) = tile(area);
             choices.push((97., Goal::Survey(x, y), area));
         }
-        let speed = self.mind.intentions.as_ref().is_some_and(|i| i.speed());
+        let farmer = self.farms_godlands(v);
+        let approaching_godlands = farmer && !bands::in_godlands(v, v.position);
+        let reaction_distance = combat::held_distance(v, self.profile.reaction);
+        let fighting_nearby = matches!(self.goal, Goal::Fight(id) if enemies.iter().any(|enemy| {
+            enemy.id == id
+                && enemy.position.distance(v.position) < range + reaction_distance
+                && progression::can_fight(v, content, enemy)
+                && progression::vulnerable(enemy)
+        }));
+        let speed = !farmer && self.mind.intentions.as_ref().is_some_and(|i| i.speed());
         // Level 20s weigh whether a Realm quest is worth it; lower levels keep following their leveling quests.
-        let veteran_realm = v.map.name == "Realm" && v.character.level == 20;
+        let veteran_realm = v.map.template.as_deref() == Some("realm") && v.character.level == 20;
+        self.holiday.hunting = None;
         let realm_quest = if let Some(quest) = enemies.iter().find(|e| v.quest == Some(e.id))
             && let Some(appeal) = self.quest_appeal(v, content, quest)
         {
@@ -1601,44 +1954,110 @@ impl Brain {
                     value = appeal.value,
                     crowd = appeal.crowd,
                     habit = ?appeal.habit,
+                    wants = ?appeal.wants,
                     joined,
                     "autonomous realm quest appeal"
                 );
             }
+            // Live: bots stood at the invincible Pentaract core; while a quest cannot be hurt, its nearest guard is the fight.
+            let target = if progression::vulnerable(quest) {
+                quest
+            } else {
+                enemies
+                    .iter()
+                    .filter(|e| {
+                        progression::vulnerable(e)
+                            && progression::can_fight(v, content, e)
+                            && e.position.distance(quest.position) < 20.
+                    })
+                    .min_by(|a, b| {
+                        a.position
+                            .distance(v.position)
+                            .total_cmp(&b.position.distance(v.position))
+                    })
+                    .unwrap_or(quest)
+            };
+            self.holiday.hunting = appeal.wants.filter(|_| joined);
             joined.then(|| {
-                choices.push((appeal.score, Goal::Hunt(quest.id), quest.position));
-                Goal::Hunt(quest.id)
+                choices.push((appeal.score, Goal::Hunt(target.id), target.position));
+                Goal::Hunt(target.id)
             })
         } else {
             None
         };
+        // A Venture trip kept past arrival can circle a destination it has already reached.
+        if self
+            .travel
+            .as_ref()
+            .is_some_and(|(kept, _, to)| *kept == Goal::Venture && to.distance(v.position) < 4.)
+        {
+            self.travel = None;
+        }
+        if matches!(
+            self.goal,
+            Goal::Fight(_) | Goal::Hunt(_) | Goal::Loot(_) | Goal::Follow(_)
+        ) {
+            self.engaged = v.time_ms;
+        }
+        // An emptied spot bores the experienced first; they walk on and the rest follow, which is all a train's leader is.
+        let leg = (farmer && !approaching_godlands)
+            .then(|| bands::leg(v, self.course, |p| !self.blocked.contains_key(&tile(p))))
+            .flatten();
+        let restless =
+            v.time_ms >= self.engaged + 1000 + self.profile.reaction.saturating_sub(3) * 2500;
+        // A short kite off the fringe shouldn't reopen a completed Godlands trip.
+        let fringe_fight =
+            approaching_godlands && fighting_nearby && bands::near_godlands(v, reaction_distance);
         // A quest worth following is where this player goes; otherwise it heads for its own band, a level 20's Godlands.
-        if v.map.name == "Realm"
+        if v.map.template.as_deref() == Some("realm")
             && realm_quest.is_none()
+            && !fringe_fight
             && health >= (self.profile.recovery + 0.1).max(0.75)
         {
+            // Touching a fringe tile can stop offering Venture before the bot reaches its destination.
+            let kept_godlands = self.travel.as_ref().and_then(|(kept, _, to)| {
+                (farmer && *kept == Goal::Venture && bands::in_godlands(v, *to)).then_some(*to)
+            });
             let snakes = self
                 .crowd
                 .bands
                 .snake_source
                 .filter(|p| speed && self.crowd.bands.survivable(v, *p));
-            if let Some(ground) = snakes.or_else(|| self.crowd.bands.venture(v)) {
+            if let Some(ground) = kept_godlands
+                .or(snakes)
+                .or_else(|| self.crowd.bands.venture(v))
+                .or(leg.filter(|_| restless))
+            {
                 choices.push((60. + self.profile.resources, Goal::Venture, ground));
             }
         }
         // Live: level 20s heading for the Godlands or their arrow stopped for every enemy in range until the trip timed out.
         let heading = realm_quest.is_some() || choices.iter().any(|(_, g, _)| *g == Goal::Venture);
         // Grated rooms cannot stay cleared; geared players push past snakes: https://whyigame.wordpress.com/2012/05/31/rotmg-oops-1-snakes-in-a-pit/
-        let dungeon =
-            !matches!(v.map.name.as_str(), "Realm" | "Nexus" | "Vault") && v.quest.is_some();
+        let dungeon = !matches!(
+            v.map.template.as_deref(),
+            Some("realm") | Some("nexus") | Some("vault")
+        ) && v.quest.is_some();
         let rushing = dungeon
             && health >= 0.75
             && v.character.level == 20
             && v.character.stats[3] >= 20
             && self.mind.cognition.directions >= 8;
+        let mut greaters = Vec::new();
         for enemy in enemies {
             if !progression::can_fight(v, content, enemy)
-                || events::shared(&v.map.name) && !progression::vulnerable(enemy)
+                || (events::shared(v.map.template.as_deref())
+                    || content.objects[&enemy.kind].encounter)
+                    && !progression::vulnerable(enemy)
+            {
+                continue;
+            }
+            // Stheno remakes her pets and swarm every few seconds, so chasing them only pulls the bot off the queen.
+            if v.map.template.as_deref() == Some("snake-pit")
+                && matches!(
+                    content.objects[&enemy.kind].name.as_str(),
+                    "Stheno Pet" | "Stheno Swarm"
+                )
             {
                 continue;
             }
@@ -1649,8 +2068,10 @@ impl Brain {
             let protected = !progression::vulnerable(enemy);
             // Travellers shoot what is below their band in passing instead of stopping for it.
             let passing = heading
-                && content.objects[&enemy.kind].terrain != 0
-                && bands::tier(content.objects[&enemy.kind].terrain) < self.crowd.bands.limit;
+                && (approaching_godlands && !bands::in_godlands(v, enemy.position)
+                    || content.objects[&enemy.kind].terrain != 0
+                        && bands::tier(content.objects[&enemy.kind].terrain)
+                            < self.crowd.bands.limit);
             let score = 45. - d * 2.
                 + if d < range
                     && !passing
@@ -1661,11 +2082,27 @@ impl Brain {
                     60. + (enemy.max_hp as f32).sqrt().min(20.)
                 } else {
                     0.
+                }
+                // Live: bots at a Cube God shot its Overseers for minutes; the chosen quest is the fight.
+                + if d < range && realm_quest == Some(Goal::Hunt(enemy.id)) {
+                    30.
+                } else {
+                    0.
                 };
             choices.push((score, Goal::Fight(enemy.id), enemy.position));
-            if v.map.name == "Realm"
+            // Live: Greater snakes stand just past a sword's reach and deal most of a grate room's damage; they die before the push goes on.
+            if dungeon
+                && v.map.template.as_deref() == Some("snake-pit")
+                && content.objects[&enemy.kind].name.starts_with("Greater Pit")
+                && d < range * 2.
+            {
+                greaters.push(enemy.id);
+                choices.push((130. - d * 2., Goal::Fight(enemy.id), enemy.position));
+            }
+            if v.map.template.as_deref() == Some("realm")
                 && content.objects[&enemy.kind].god
                 && content.objects[&enemy.kind].terrain == 1
+                && (!farmer || bands::in_godlands(v, enemy.position))
                 && self.crowd.bands.survivable(v, enemy.position)
             {
                 choices.push((
@@ -1675,8 +2112,9 @@ impl Brain {
                 ));
             }
             if speed
-                && crate::dungeon::portal_drop(enemy.kind)
-                    .is_some_and(|(portal, _)| portal == 0x718)
+                && (content.game.as_ref())
+                    .expect("validated GameData")
+                    .births_at_death(enemy.kind, 0x718)
             {
                 choices.push((
                     76. + self.profile.resources,
@@ -1684,7 +2122,7 @@ impl Brain {
                     enemy.position,
                 ));
             }
-            if events::shared(&v.map.name)
+            if events::shared(v.map.template.as_deref())
                 && progression::vulnerable(enemy)
                 && events::objective(enemy.kind)
             {
@@ -1693,13 +2131,15 @@ impl Brain {
             // Stheno's shield cannot prevent approaching the quest that wakes her encounter.
             if v.quest == Some(enemy.id)
                 && !veteran_realm
-                && (!protected || v.map.name == "Snake Pit")
+                && (!protected || v.map.template.as_deref() == Some("snake-pit"))
                 && (v.character.level >= 3 || d <= 48.)
             {
                 choices.push((
-                    if v.map.name == "Snake Pit" || events::shared(&v.map.name) {
+                    if v.map.template.as_deref() == Some("snake-pit")
+                        || events::shared(v.map.template.as_deref())
+                    {
                         97.
-                    } else if v.map.name == "Realm" {
+                    } else if v.map.template.as_deref() == Some("realm") {
                         70. + self.profile.resources
                     } else {
                         55. + self.profile.resources
@@ -1717,6 +2157,13 @@ impl Brain {
                 .iter()
                 .filter(|o| content.objects[&o.kind].class == "Container")
             {
+                // Kiting out of weapon range does not make the guarded chest safe to approach.
+                if v.map.template.as_deref() == Some("realm")
+                    && bag.kind == 0x501
+                    && !peaceful(enemies, bag.position)
+                {
+                    continue;
+                }
                 if progression::pickup(
                     v,
                     content,
@@ -1736,6 +2183,13 @@ impl Brain {
                             .any(|kind| content.objects[&(*kind as u16)].activate == "Magic");
                     let score = if replenishing {
                         98.
+                    } else if bag
+                        .contents
+                        .iter()
+                        .any(|k| holiday::prize(content, *k) && !v.character.items.contains(k))
+                    {
+                        // Nobody walks away from a pet lying across the arena.
+                        96.
                     } else {
                         (40. + 16. * self.profile.resources
                             / (1. + v.position.distance(bag.position)))
@@ -1746,38 +2200,44 @@ impl Brain {
             }
         }
         let peaceful = nearest.is_none_or(|e| e.position.distance(v.position) > 5.);
-        let realm = if v.map.name == "Nexus" && peaceful && health >= 0.75 {
+        let realm = if v.map.template.as_deref() == Some("nexus") && peaceful && health >= 0.75 {
             self.realm_portal(v, grid)?
         } else {
             None
         };
-        for portal in v
-            .objects
-            .iter()
-            .filter(|p| p.usable)
-            .filter(|p| match v.map.name.as_str() {
-                "Nexus" => {
-                    matches!(p.kind, 0x704 | 0x70e | 0x71c)
-                        || p.kind == 0x712 && Some(p.id) == realm
-                }
-                // The committed exit is public even when a straggler missed personal clear credit.
-                "Pirate Cave" => p.kind == 0x704,
-                "Snake Pit" => matches!(p.kind, 0x704 | 0x71d),
-                "Oryx's Castle" => p.kind == 0xd7b && events::ready(v, content),
-                "Oryx's Chamber" => p.kind == 0x71d || p.kind == 0x700 && events::ready(v, content),
-                "Wine Cellar" | "Mad Lab" => matches!(p.kind, 0x71d | 0x712),
-                "Realm" => {
-                    progression::ready(v, content, p.kind)
-                        && self.group.as_ref().is_none_or(|g| {
-                            p.kind == 0x890 || !g.finished && g.purpose.portal() == p.kind
-                        })
-                }
-                _ => false,
-            })
+        if let Some((id, position)) = realm {
+            choices.push((95., Goal::Portal(id), position));
+        }
+        for portal in
+            v.objects
+                .iter()
+                .filter(|p| p.usable)
+                .filter(|p| match v.map.template.as_deref() {
+                    Some("nexus") => matches!(p.kind, 0x704 | 0x70e | 0x71c),
+                    // The committed exit is public even when a straggler missed personal clear credit.
+                    Some("pirate-cave") => p.kind == 0x704,
+                    Some("snake-pit") => matches!(p.kind, 0x704 | 0x71d),
+                    Some("oryx-castle") => p.kind == 0xd7b && events::ready(v, content),
+                    Some("oryx-chamber") => {
+                        p.kind == 0x71d || p.kind == 0x700 && events::ready(v, content)
+                    }
+                    Some("wine-cellar") | Some("mad-lab") => matches!(p.kind, 0x71d | 0x712),
+                    Some("realm") => {
+                        progression::ready(v, content, p.kind)
+                            && (!farmer || p.kind != 0x718 || self.group.is_some())
+                            && self.group.as_ref().is_none_or(|g| {
+                                p.kind == 0x890 || !g.finished && g.purpose.portal() == p.kind
+                            })
+                    }
+                    _ => false,
+                })
         {
             let exiting = portal.kind == 0x71d
-                || matches!(v.map.name.as_str(), "Pirate Cave" | "Snake Pit")
-                || portal.kind == 0x712 && events::shared(&v.map.name);
+                || matches!(
+                    v.map.template.as_deref(),
+                    Some("pirate-cave") | Some("snake-pit")
+                )
+                || portal.kind == 0x712 && events::shared(v.map.template.as_deref());
             if exiting || ((peaceful || matches!(portal.kind, 0xd7b | 0x700)) && health >= 0.75) {
                 let reward_waiting = choices.iter().any(|(_, goal, _)| {
                     if let Goal::Loot(id) = goal {
@@ -1796,7 +2256,7 @@ impl Brain {
                 choices.push((
                     if exiting {
                         if reward_waiting
-                            || events::shared(&v.map.name)
+                            || events::shared(v.map.template.as_deref())
                                 && choices
                                     .iter()
                                     .any(|(_, goal, _)| matches!(goal, Goal::Loot(_)))
@@ -1807,6 +2267,13 @@ impl Brain {
                         }
                     } else if portal.kind == 0x700 {
                         101.
+                    } else if portal.kind == 0xd7b
+                        && holiday::wanted(content, self.holiday.date, crate::endgame::ORYX, |k| {
+                            self.owns(v, k)
+                        })
+                        .is_some()
+                    {
+                        95. + holiday::WANT_BONUS / 3.
                     } else {
                         95.
                     },
@@ -1850,23 +2317,81 @@ impl Brain {
                 choices.push((score, Goal::Follow(player.id), player.position));
             }
         }
+        self.crowd.observe_gathering(v, &self.goal);
+        // A farmer under way is not called back by the crowd it left.
+        let leading = farmer && self.travel.as_ref().is_some_and(|t| t.0 == Goal::Venture);
+        let train = farmer.then(|| self.crowd.train(v));
+        // Whoever goes with a walker is how a train moves on, not a straggler from the batch it left.
+        let walking_on = matches!(self.goal, Goal::Follow(id) if self.crowd.walking(id).is_some());
+        if let Some(train) = &train
+            && !leading
+            && !walking_on
+            && realm_quest.is_none()
+            && !committed
+            && !s.threatened
+            && peaceful
+            && health >= 0.9
+            && decision.item.is_none()
+            && v.time_ms >= self.next_teleport
+            && !choices.iter().any(|(score, _, _)| *score >= 95.)
+            && let Some(marker) = self.crowd.godlands(v, train, |p| {
+                !self.blocked.contains_key(&tile(p))
+                    && enemies.iter().all(|e| e.position.distance(p) > 12.)
+            })
+        {
+            tracing::info!(
+                account = v.session.account,
+                character = v.session.character,
+                target = marker.id,
+                distance = v.position.distance(marker.position),
+                "autonomous godlands teleport"
+            );
+            self.next_teleport = v.time_ms + 10_000;
+            self.travel = None;
+            decision.goal = Goal::Venture;
+            decision.journey = Some(Journey::Regroup(marker.id));
+            return Ok(decision);
+        }
+        // Live: Godlands farmers split into two or three batches; one train within a few steps of its middle farms faster.
+        if !leading
+            && !walking_on
+            && let Some(train) = train.as_ref().filter(|t| t.members.len() >= 2)
+            && v.position.distance(train.centre) > 5.
+            && let Some(&(id, position)) = train
+                .members
+                .iter()
+                .filter(|m| m.0 != v.session.player)
+                .min_by(|a, b| {
+                    a.1.distance(train.centre)
+                        .total_cmp(&b.1.distance(train.centre))
+                })
+        {
+            choices.push((70., Goal::Follow(id), position));
+        }
         // Players go where the people are; exploring alone is what is left when nobody suitable is on the minimap.
         if !committed
             // Approaching the quest's fight is the quest logic's job, landing well outside it.
-            && let Some((marker, crowd)) = self.crowd.gathering(v, self.ambitious(), |position| {
+            && let Some((marker, crowd)) = self.crowd.gathering(v, &self.goal, self.ambitious(), leading, |position| {
                 let quest = enemies.iter().find(|e| v.quest == Some(e.id));
                 // Live: level 20s joined lowland crowds on unseen ground and farmed Hobbit Mages in groups of eight.
                 let veteran_ground = v.character.level < 20
                     || quest.is_some_and(|q| q.position.distance(position) < 45.)
-                    || self.crowd.bands.known(position).is_some_and(|band| band >= 3);
+                    || self.crowd.bands.known(position).is_some_and(|band| band >= 3)
+                    // A train walks onto Godlands it has not fought on yet.
+                    || bands::in_godlands(v, position);
                 !self.blocked.contains_key(&tile(position))
                     && quest.is_none_or(|q| q.position.distance(position) >= 20.)
+                    && (!farmer || realm_quest.is_some() || bands::in_godlands(v, position))
                     && veteran_ground
             })
         {
             let score = 55. + 5. * crowd.min(6) as f32 + self.profile.companions;
             let distance = marker.position.distance(v.position);
-            if !choices.iter().any(|(s, _, _)| *s > score)
+            if let Some(u) = self.crowd.walking(marker.id) {
+                self.course = u.y.atan2(u.x);
+            }
+            if !farmer
+                && !choices.iter().any(|(s, _, _)| *s > score)
                 && crowd >= 2
                 && peaceful
                 && health >= 0.75
@@ -1890,7 +2415,7 @@ impl Brain {
             choices.push((score, Goal::Follow(marker.id), marker.position));
         }
         // Revisiting an emptied room must not compete with progressing through the dungeon.
-        if v.map.name == "Realm"
+        if v.map.template.as_deref() == Some("realm")
             && let Some(place) = self.hunting
             && v.time_ms.saturating_sub(self.last_encounter)
                 > ((if v.character.level < 3 {
@@ -1910,21 +2435,17 @@ impl Brain {
         for (score, goal, _) in &mut choices {
             *score += intentions.bonus(v, goal);
         }
-        // A chosen journey is kept: no other journey replaces it before arrival, route failure or deadline.
-        let travel = |goal: &Goal, p: Pos| match goal {
+        const LOOT_REACH: f32 = 1.4;
+        let can_shoot =
+            |p: Pos| p.distance(v.position) < range && shot_clear(v, grid, p, s.passes_cover);
+        // Keep the detour filter cheap; line of fire is checked for selected or excluded targets.
+        let detour = |goal: &Goal, p: Pos| match goal {
             Goal::Venture | Goal::Revisit(..) | Goal::Explore(..) => true,
             Goal::Survey(..) => p.distance(v.position) > 8.,
             Goal::Hunt(_) | Goal::Fight(_) => p.distance(v.position) >= range,
+            Goal::Loot(_) => p.distance(v.position) >= LOOT_REACH,
             _ => false,
         };
-        // Live: a Venture trip kept a destination it had already reached, and the bot wandered around it.
-        if self
-            .travel
-            .as_ref()
-            .is_some_and(|(kept, _, to)| *kept == Goal::Venture && to.distance(v.position) < 4.)
-        {
-            self.travel = None;
-        }
         if let Some((kept, deadline, to)) = self.travel.clone() {
             // Live: Venture's destination was re-chosen every decision from the current 8-tile region and flipped
             // at region edges, so bots walked back and forth; a trip keeps the destination it started with.
@@ -1935,10 +2456,20 @@ impl Brain {
                 choice.2 = to;
             }
             let offered = choices.iter().find(|(_, g, _)| *g == kept).map(|c| c.2);
-            if v.time_ms >= deadline {
+            if v.time_ms >= deadline
+                && !(matches!(kept, Goal::Hunt(_) | Goal::Fight(_))
+                    && offered.is_some_and(can_shoot))
+            {
                 self.travel = None;
-                if let Goal::Hunt(id) | Goal::Fight(id) = kept {
+                let boss =
+                    matches!(kept, Goal::Hunt(id) | Goal::Fight(id) if Self::dungeon_quest(v, id));
+                if let Goal::Hunt(id) | Goal::Fight(id) | Goal::Loot(id) = kept
+                    && !boss
+                {
                     self.unreachable.insert(id, v.time_ms + 300_000);
+                }
+                if matches!(kept, Goal::Hunt(_) | Goal::Fight(_)) {
+                    tracing::info!(player = v.session.player, goal = ?kept, "autonomous fight approach expired without a clear shot; set aside");
                 }
                 if let Some(p) = offered {
                     self.blocked.insert(tile(p), v.tick + 100);
@@ -1950,71 +2481,109 @@ impl Brain {
                     "travel deadline passed".into(),
                 );
             } else if offered.is_some() || matches!(kept, Goal::Explore(..)) {
-                // A worthwhile quest is the reason to travel, not one more journey waiting its turn.
+                // A traveller can shoot a side enemy without giving up the route at a band edge.
+                // Inside the Godlands a farmer's leg stops for every god; that is what it walks on to find.
+                let farming = farmer && !approaching_godlands && kept == Goal::Venture;
+                let approaching = v.map.template.as_deref() == Some("realm")
+                    && matches!(kept, Goal::Hunt(_) | Goal::Venture)
+                    && !farming
+                    && offered.is_some_and(|p| detour(&kept, p));
                 choices.retain(|(_, g, p)| {
-                    *g == kept || !travel(g, *p) || Some(g) == realm_quest.as_ref()
+                    *g == kept
+                        || farming && matches!(g, Goal::Fight(_) | Goal::Hunt(_))
+                        || !(detour(g, *p) || approaching && matches!(g, Goal::Fight(_)))
+                        || matches!(g, Goal::Loot(_)) && !matches!(kept, Goal::Loot(_))
+                        || Some(g) == realm_quest.as_ref()
+                        || matches!(g, Goal::Fight(id) if greaters.contains(id))
                 });
             }
         }
+        // A melee farmer must close on the same construct even when another is already in reach.
+        if let Some(id) = perception.construct
+            && let Some(target) = enemies.iter().find(|e| e.id == id)
+            && progression::can_fight(v, content, target)
+        {
+            choices.push((170., Goal::Fight(id), target.position));
+        }
         self.unreachable.retain(|_, until| v.time_ms < *until);
         choices.retain(|(_, g, p)| match g {
-            Goal::Hunt(id) | Goal::Fight(id) => {
-                !self.unreachable.contains_key(id) || !travel(g, *p)
+            Goal::Hunt(id) | Goal::Fight(id) => !self.unreachable.contains_key(id) || can_shoot(*p),
+            // A single kite past weapon range is not a disengagement; pick up nearby loot without a detour.
+            Goal::Loot(id) => {
+                !self.unreachable.contains_key(id) && (!fighting_nearby || !detour(g, *p))
             }
             _ => true,
         });
+        let mut explore_objective = None;
         // Exploration's maximum score is 20; a clear higher-ranked route makes its full-map search irrelevant.
-        if !choices.iter().any(|(score, goal, position)| {
-            score + if *goal == self.goal { 8. } else { 0. } > 20.
-                && !self.blocked.contains_key(&tile(*position))
-                && grid.segment(v.position, *position)
-        }) {
-            let retained = if let Goal::Explore(x, y) = self.goal {
-                Some((x, y))
-            } else {
-                None
-            };
-            let reachable = grid.nearby_reachable(v.position, retained);
-            if let Goal::Explore(x, y) = self.goal {
-                let pos = center((x, y));
-                if pos.distance(v.position) > 0.7 && reachable.contains(&(x, y)) {
-                    choices.push((12., self.goal.clone(), pos));
-                }
-            }
-            if !choices
-                .iter()
-                .any(|(_, g, _)| matches!(g, Goal::Explore(..)))
+        // A farmer with ground ahead waits where it stands; wandering would lead those who follow walkers nowhere.
+        if leg.is_none()
+            && !choices.iter().any(|(score, goal, position)| {
+                score + if *goal == self.goal { 8. } else { 0. } > 20.
+                    && !self.blocked.contains_key(&tile(*position))
+                    && grid.segment(v.position, *position)
+            })
+        {
+            if let Goal::Explore(x, y) = self.goal
+                && tile(v.position) != (x, y)
+                && grid.walkable.contains(&(x, y))
+                && !self.blocked.contains_key(&(x, y))
             {
-                let next = grid
-                    .nearby(&reachable, v.position)
-                    .filter(|t| {
-                        !self.blocked.contains_key(t) && self.crowd.bands.survivable(v, center(*t))
-                    })
-                    .filter(|t| {
-                        center(*t).distance(v.position) > 3.
-                            && center(*t).distance(v.position) < 24.
-                    })
-                    .max_by(|a, b| {
-                        let frontier = |t| grid.frontier(t, v.map.width, v.map.height);
-                        let priority = frontier(*a)
-                            .cmp(&frontier(*b))
-                            .then_with(|| self.visits.get(b).cmp(&self.visits.get(a)));
-                        if !priority.is_eq() {
-                            return priority;
-                        }
-                        let value = |t| {
-                            let p = center(t);
-                            quarry.map_or_else(
-                                || {
-                                    (p.x - v.position.x) * self.heading.cos()
-                                        + (p.y - v.position.y) * self.heading.sin()
-                                },
-                                |enemy| -p.distance(enemy.position),
-                            )
-                        };
-                        value(*a).total_cmp(&value(*b))
-                    });
-                if let Some((x, y)) = next {
+                // An adjacent position never records a visit to the target tile.
+                choices.push((12., self.goal.clone(), center((x, y))));
+            } else {
+                // Nexus hedges can put the frontier outside a short leg; choosing only local tiles keeps bots inside the courtyard.
+                let nexus = v.map.template.as_deref() == Some("nexus");
+                let reachable = if nexus {
+                    grid.reachable(v.position)
+                } else {
+                    grid.exploration_tiles(v.position)
+                };
+                self.nexus_explore_objective = self.nexus_explore_objective.filter(|t| {
+                    nexus
+                        && *t != tile(v.position)
+                        && !self.blocked.contains_key(t)
+                        && reachable.contains(t)
+                });
+                let next = self.nexus_explore_objective.or_else(|| {
+                    reachable
+                        .iter()
+                        .copied()
+                        .filter(|t| {
+                            let distance = center(*t).distance(v.position);
+                            !self.blocked.contains_key(t)
+                                && self.crowd.bands.survivable(v, center(*t))
+                                && distance > 3.
+                                && (!nexus || distance < 24.)
+                        })
+                        .max_by(|a, b| {
+                            let frontier = |t| grid.frontier(t, v.map.width, v.map.height);
+                            let priority = frontier(*a)
+                                .cmp(&frontier(*b))
+                                .then_with(|| self.visits.get(b).cmp(&self.visits.get(a)));
+                            if !priority.is_eq() {
+                                return priority;
+                            }
+                            let value = |t| {
+                                let p = center(t);
+                                quarry.map_or_else(
+                                    || {
+                                        (p.x - v.position.x) * self.heading.cos()
+                                            + (p.y - v.position.y) * self.heading.sin()
+                                    },
+                                    |enemy| -p.distance(enemy.position),
+                                )
+                            };
+                            value(*a).total_cmp(&value(*b))
+                        })
+                });
+                if let Some(objective) = next {
+                    let (x, y) = if nexus {
+                        grid.exploration_waypoint(v.position, objective)?
+                    } else {
+                        objective
+                    };
+                    explore_objective = nexus.then_some(objective);
                     choices.push((12., Goal::Explore(x, y), center((x, y))));
                 }
             }
@@ -2052,6 +2621,27 @@ impl Brain {
                 }
                 continue;
             }
+            let combat = matches!(goal, Goal::Fight(_) | Goal::Hunt(_));
+            let can_engage = combat && can_shoot(destination);
+            // An in-range enemy behind cover still needs an approach, not combat steering.
+            let travelling = if combat {
+                !can_engage
+            } else {
+                detour(&goal, destination)
+            };
+            let routed = match goal {
+                Goal::Hunt(quest)
+                    if shortcut.is_none() && !can_engage && Self::dungeon_quest(v, quest) =>
+                {
+                    self.cover_route(v, content, grid, destination, range, s.passes_cover)
+                }
+                _ => None,
+            };
+            if let Some(Err(mut clearing)) = routed {
+                clearing.item = decision.item;
+                return Ok(clearing);
+            }
+            let routed = routed.and_then(Result::ok);
             let movement = match goal {
                 Goal::Hunt(quest) if shortcut.is_some() => {
                     let target = shortcut.expect("selected dungeon shortcut missing");
@@ -2073,10 +2663,7 @@ impl Brain {
                     decision.journey = Some(Journey::Portal(id));
                     None
                 }
-                Goal::Fight(target) | Goal::Hunt(target)
-                    if v.position.distance(destination) < range
-                        && shot_clear(v, grid, destination, s.passes_cover) =>
-                {
+                Goal::Fight(target) | Goal::Hunt(target) if can_engage => {
                     let heading = steering.filter(|(id, _)| *id == target).map_or_else(
                         || {
                             (v.position.y - destination.y).atan2(v.position.x - destination.x)
@@ -2098,14 +2685,18 @@ impl Brain {
                                 + 0.5)
                                 .max(1.25),
                             clearance: self.mind.cognition.pickup_clearance,
+                            cohesion: train
+                                .as_ref()
+                                .filter(|t| t.aboard && t.members.len() >= 2)
+                                .map(|t| t.centre),
                         }),
                     );
                     self.steering =
                         movement.map(|p| (target, (p.y - v.position.y).atan2(p.x - v.position.x)));
                     movement
                 }
-                Goal::Follow(_) if v.position.distance(destination) < 4.5 => None,
-                Goal::Loot(id) if v.position.distance(destination) < 1.4 => {
+                Goal::Follow(_) if v.position.distance(destination) < crowds::FOLLOW_REACH => None,
+                Goal::Loot(id) if v.position.distance(destination) < LOOT_REACH => {
                     let bag = v
                         .objects
                         .iter()
@@ -2138,10 +2729,14 @@ impl Brain {
                     }
                     None
                 }
+                Goal::Hunt(_) if routed.is_some() => routed,
                 _ => match if matches!(goal, Goal::Hunt(_) | Goal::Venture | Goal::Survey(..)) {
                     grid.towards_kept(v.position, destination, &mut self.edge)
                 } else {
-                    grid.next(v.position, destination)
+                    grid.next(v.position, destination).or_else(|| match goal {
+                        Goal::Loot(id) => self.loot_crossing_step(v, grid, id, destination),
+                        _ => None,
+                    })
                 } {
                     Some(pos) => Some(pos),
                     None => {
@@ -2156,22 +2751,55 @@ impl Brain {
                                 destination,
                                 range,
                                 s.passes_cover,
+                                &self.goal,
+                                &self.unreachable,
+                                None,
                             )
                         {
                             clearing.item = decision.item;
                             return Ok(clearing);
                         }
                         // An unreachable trip stays set aside long enough for the bot to do something else.
-                        let aside = if travel(&goal, destination) {
+                        let boss = matches!(goal, Goal::Hunt(id) | Goal::Fight(id) if Self::dungeon_quest(v, id));
+                        let aside = if boss {
+                            100
+                        } else if travelling && !matches!(goal, Goal::Loot(_)) {
                             6000
                         } else {
                             100
                         };
-                        self.blocked.insert(tile(destination), v.tick + aside);
-                        if travel(&goal, destination) {
+                        // Cover on the route to the boss is dug through, not set aside, whatever a Fight on it found;
+                        // a blocked tile would also keep the hole closed once the wall is gone.
+                        let cover = self.breakable.contains(&tile(destination))
+                            || v.objects.iter().any(|o| {
+                                Goal::Fight(o.id) == goal
+                                    && o.blocks
+                                    && content.objects[&o.kind].destructible
+                                    && content.objects[&o.kind].class == "Wall"
+                            });
+                        if !cover {
+                            self.blocked.insert(tile(destination), v.tick + aside);
+                        }
+                        if let Goal::Loot(id) = &goal {
+                            self.unreachable.insert(*id, v.time_ms + 300_000);
+                            tracing::info!(
+                                player = v.session.player,
+                                bag = id,
+                                "autonomous loot unreachable; set aside"
+                            );
+                        }
+                        if travelling {
                             self.travel = None;
-                            if let Goal::Hunt(id) | Goal::Fight(id) = &goal {
+                            if let Goal::Hunt(id) | Goal::Fight(id) = &goal
+                                && !boss
+                                && !cover
+                            {
                                 self.unreachable.insert(*id, v.time_ms + 300_000);
+                                tracing::info!(
+                                    player = v.session.player,
+                                    ?goal,
+                                    "autonomous fight approach has no route; set aside"
+                                );
                             }
                             self.plan.record(
                                 plan::now(),
@@ -2186,7 +2814,7 @@ impl Brain {
             };
             if let Goal::Portal(portal) = goal
                 && witnessed_portal != Some(portal)
-                && v.map.name == "Realm"
+                && v.map.template.as_deref() == Some("realm")
                 && v.position.distance(destination) <= 2.
                 && self.portal.is_none_or(|(seen, _)| seen != portal)
             {
@@ -2214,6 +2842,7 @@ impl Brain {
                 }
             }
             if let Goal::Follow(id) = goal
+                && (!farmer || committed)
                 && v.position.distance(destination) > 8.
                 && v.time_ms >= self.next_teleport
                 && decision.item.is_none()
@@ -2238,7 +2867,25 @@ impl Brain {
                     "autonomous follow selected"
                 );
             }
-            self.travel = travel(&goal, destination).then(|| match self.travel.take() {
+            if goal == Goal::Venture
+                && leg.is_some_and(|p| tile(p) == tile(destination))
+                && self.travel.as_ref().is_none_or(|t| t.0 != goal)
+            {
+                self.course = angle(v.position, destination);
+                tracing::info!(
+                    account = v.session.account,
+                    character = v.session.character,
+                    world = v.session.world,
+                    from = ?tile(v.position),
+                    to = ?tile(destination),
+                    idle_ms = v.time_ms - self.engaged,
+                    followers = self.crowd.near(v, v.position),
+                    "autonomous godlands leg started"
+                );
+            }
+            let approaching_realm =
+                realm.is_some_and(|(id, _)| goal == Goal::Portal(id) && movement.is_some());
+            self.travel = (travelling || approaching_realm).then(|| match self.travel.take() {
                 Some(kept) if kept.0 == goal => kept,
                 _ => (
                     goal.clone(),
@@ -2246,6 +2893,9 @@ impl Brain {
                     destination,
                 ),
             });
+            if let (Goal::Explore(..), Some(objective)) = (&goal, explore_objective) {
+                self.nexus_explore_objective = Some(objective);
+            }
             decision.goal = goal;
             decision.movement = movement;
             if (self.agreement.is_some()
@@ -2295,7 +2945,7 @@ impl Brain {
             }
             // A crowd fighting gods advertises itself, as 2012 trains did with "train here".
             if let Goal::Fight(id) | Goal::Hunt(id) = decision.goal
-                && v.map.name == "Realm"
+                && v.map.template.as_deref() == Some("realm")
                 && v.character.level == 20
                 && decision.chat.is_none()
                 && v.time_ms >= self.next_train_call
@@ -2372,20 +3022,8 @@ fn own(v: &PlayerView, slot: usize) -> Slot {
     }
 }
 type TilePoint = (i16, i16);
-/// Known damaging tiles within `radius` of the player, which a 2012 player sees as lava.
-fn hazards_near<'a>(
-    v: &'a PlayerView,
-    content: &'a Content,
-    radius: i16,
-) -> impl Iterator<Item = TilePoint> + 'a {
-    let (x, y) = tile(v.position);
-    (x - radius..=x + radius)
-        .flat_map(move |x| (y - radius..=y + radius).map(move |y| (x, y)))
-        .filter(|p| {
-            v.tiles
-                .ground(*p)
-                .is_some_and(|g| content.hazards.contains_key(&g))
-        })
+fn half_hp(v: &PlayerView) -> i32 {
+    (v.character.stats[0] + 1) / 2
 }
 mod movement;
 use movement::Grid;

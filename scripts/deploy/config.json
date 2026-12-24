@@ -6,6 +6,5 @@
   "client": "/opt/openrotmg/client",
   "state": "/var/lib/openrotmg",
   "max_players": 16,
-  "behind_proxy": true,
-  "realm_seed": 12351
+  "behind_proxy": true
 }

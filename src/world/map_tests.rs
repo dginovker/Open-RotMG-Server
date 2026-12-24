@@ -2,10 +2,12 @@ use super::*;
 
 #[test]
 fn lair_generated_rooms_keep_coherent_families_and_reachable_enemies() {
-    let content = Arc::new(Content::load(std::path::Path::new("data")).unwrap());
+    let content = Arc::new(crate::world::test_content());
+    let mut bat_kinds = BTreeSet::new();
     for seed in [0, 1, 2, 3, 858, 12351, 54321, u64::MAX] {
-        let map = crate::dungeon::undead::generate(&content, seed).unwrap();
+        let map = crate::dungeon::generate_selected(&content, "undead-lair", seed).unwrap();
         let mut families = BTreeMap::<u8, BTreeSet<u8>>::new();
+        let mut bats_by_room = BTreeMap::<u8, usize>::new();
         for cell in &map.cells {
             let family = match cell.object {
                 Some(0xd91..=0xd95) => 0,
@@ -14,12 +16,18 @@ fn lair_generated_rooms_keep_coherent_families_and_reachable_enemies() {
                 Some(0xd9b | 0xd9e) => 3,
                 Some(0xda4) => 4,
                 Some(0xda5 | 0xda6) => 5,
+                Some(kind @ (0xda0 | 0xda1)) => {
+                    *bats_by_room.entry(cell.region).or_default() += 1;
+                    bat_kinds.insert(kind);
+                    6
+                }
                 _ => continue,
             };
             families.entry(cell.region).or_default().insert(family);
         }
         assert!(families.len() >= 30);
         assert!(families.values().all(|kinds| kinds.len() == 1));
+        assert!(bats_by_room.values().all(|count| (8..=10).contains(count)));
         let (x, y) = map.spawns[0];
         let start = y as i32 * map.width + x as i32;
         let world = World::new(content.clone(), Arc::new(map)).unwrap();
@@ -51,12 +59,69 @@ fn lair_generated_rooms_keep_coherent_families_and_reachable_enemies() {
             "unreachable enemy in lair seed {seed}"
         );
     }
+    assert_eq!(bat_kinds, BTreeSet::from([0xda0, 0xda1]));
+}
+
+#[test]
+fn lair_septavius_spiral_spawns_owned_class_ghosts() {
+    let content = Arc::new(crate::world::test_content());
+    let map = crate::dungeon::generate_selected(&content, "undead-lair", 12351).unwrap();
+    let mut world = World::in_domain(content, Arc::new(map), WorldDomain::NonRealm).unwrap();
+    world.set_test_template("undead-lair");
+    let boss = world.actors().find(|actor| actor.kind == 0xd90).unwrap();
+    let boss_pos = boss.pos;
+    let boss = boss.id;
+    assert!(
+        !world
+            .actors()
+            .any(|actor| (0xdaa..=0xdb2).contains(&actor.kind))
+    );
+
+    let player = movement_tests::test_player(&mut world);
+    world.players.get_mut(&player).unwrap().pos = Pos {
+        x: boss_pos.x - 6.,
+        y: boss_pos.y,
+    };
+    for now in [0, 50, 100] {
+        world.now = now;
+        world.xml_step().unwrap();
+    }
+    let mut counts = BTreeMap::new();
+    for ghost in world.child_entities(boss) {
+        *counts.entry(ghost.kind).or_insert(0) += 1;
+    }
+    assert_eq!(
+        counts,
+        BTreeMap::from([
+            (0xdaa, 1),
+            (0xdab, 4),
+            (0xdac, 1),
+            (0xdad, 4),
+            (0xdae, 1),
+            (0xdaf, 4)
+        ])
+    );
+
+    let archer = world
+        .child_entities(boss)
+        .find(|ghost| ghost.kind == 0xdaa)
+        .unwrap()
+        .id;
+    world.remove_entity(archer);
+    world.now += 50;
+    world.xml_step().unwrap();
+    assert_eq!(
+        world.child_entities(boss).count(),
+        14,
+        "spiral escorts do not refill within the phase"
+    );
 }
 
 #[test]
 fn serialized_development_map_preserves_schema_and_private_visibility() {
-    let content = Arc::new(Content::load(std::path::Path::new("data")).unwrap());
+    let content = Arc::new(crate::world::test_content());
     let map = Map {
+        elevation: None,
         width: 8,
         height: 8,
         cells: vec![

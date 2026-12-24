@@ -40,25 +40,6 @@ fn text_to(name: &str, object: i32, bubble: u8, recipient: &str, text: &str, sta
     }
 }
 
-fn player_text_to(
-    name: &str,
-    object: i32,
-    bubble: u8,
-    recipient: &str,
-    text: &str,
-    stars: i32,
-    reviewed: bool,
-) -> Packet {
-    let marked;
-    let text = if reviewed {
-        marked = format!("[cheater] {text}");
-        &marked
-    } else {
-        text
-    };
-    text_to(name, object, bubble, recipient, text, stars)
-}
-
 pub(crate) fn validate(text: &str) -> Result<()> {
     ensure!(
         !text.trim().is_empty(),
@@ -202,11 +183,11 @@ impl Directory {
         );
         let w = self.resolve(Target::Player(player))?;
         let p = w.players.get(&player).context("pause actor missing")?;
+        // QA pause preparation requires an actor settled at the paused tick.
         ensure!(
             p.controller == Controller::Qa
                 && p.character.alive
-                && !p.pending
-                && !p.progress_started
+                && !p.save_in_flight()
                 && !p.death_pending
                 && !p.departing,
             controller("pause preparation requires an available direct actor")
@@ -297,20 +278,14 @@ impl Directory {
                         && sender.pos.distance(e.pos) <= 8.),
                 controller("Not safe enough to pause!")
             );
-            let p = world.players.get_mut(&id).unwrap();
-            p.paused = !p.paused;
-            p.last_move_at = world.now;
-            let text = format!("Game {}.", if p.paused { "paused" } else { "resumed" });
+            let paused = world.toggle_pause(id)?;
+            let p = &world.players[&id];
+            let text = format!("Game {}.", if paused { "paused" } else { "resumed" });
             let reply = text_packet("", -1, 0, &text);
             send(p, reply.id, reply.body);
             return Ok(());
         }
         let account = sender.character.account;
-        let reviewed = world
-            .content
-            .reviewed_accounts
-            .iter()
-            .any(|review| review.account == account);
         let name = sender.character.name.clone();
         let guild = sender.presentation.guild.clone();
         let stars = sender.presentation.stars();
@@ -378,7 +353,7 @@ impl Directory {
             let guild = guild.ok_or_else(|| controller("You are not in a guild."))?;
             let message = rest.trim();
             ensure!(!message.is_empty(), controller("Usage: /g <message>"));
-            let packet = player_text_to(&name, -1, 0, "*Guild*", message, stars, reviewed);
+            let packet = text_to(&name, -1, 0, "*Guild*", message, stars);
             let mut recipients = 0;
             for p in self
                 .worlds
@@ -422,15 +397,7 @@ impl Directory {
                 target.character.account != account,
                 controller("You cannot tell yourself.")
             );
-            let packet = player_text_to(
-                &name,
-                -1,
-                0,
-                &target.character.name,
-                message.trim(),
-                0,
-                reviewed,
-            );
+            let packet = text_to(&name, -1, 0, &target.character.name, message.trim(), 0);
             let ignored = target.account_lists[1].contains(&account);
             if !ignored {
                 send(target, packet.id, packet.body.clone());
@@ -456,9 +423,9 @@ impl Directory {
         } else {
             &text
         };
-        let packet = player_text_to(&name, id, 5, "", text, stars, reviewed);
+        let packet = text_to(&name, id, 5, "", text, stars);
         let world = self.resolve(Target::Player(id))?;
-        world.ocean_response(id, text)?;
+        world.xml_chat(id, text)?;
         let pos = world.players[&id].pos;
         let mut recipients = 0;
         for player in world.players.values().filter(|p| {
@@ -472,5 +439,37 @@ impl Directory {
         }
         tracing::info!(player=id, account, world=%world.name, yell, nexus, recipients, bytes=text.len(), "public chat delivered");
         Ok(())
+    }
+    pub fn in_nexus(&mut self, id: i32) -> Result<bool> {
+        Ok(self.resolve(Target::World(-2))?.players.contains_key(&id))
+    }
+    /// Bots within earshot hear a player's free-form trade chat as the canonical line they parse;
+    /// players only ever see the original words.
+    pub fn translated_trade(&mut self, id: i32, canonical: &str) -> Result<usize> {
+        let world = self.resolve(Target::World(-2))?;
+        let p = world
+            .players
+            .get(&id)
+            .context("translated trade speaker left the Nexus")?;
+        let account = p.character.account;
+        let packet = text_to(
+            &p.character.name,
+            id,
+            5,
+            "",
+            canonical,
+            p.presentation.stars(),
+        );
+        let mut recipients = 0;
+        for bot in world.players.values().filter(|b| {
+            b.controller == Controller::Autonomous
+                && b.can_chat()
+                && !b.account_lists[1].contains(&account)
+                && p.pos.distance(b.pos) < 15.
+        }) {
+            send(bot, packet.id, packet.body.clone());
+            recipients += 1;
+        }
+        Ok(recipients)
     }
 }

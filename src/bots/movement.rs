@@ -1,15 +1,18 @@
 use super::{PlayerView, Pos, TilePoint, center, tile};
 use crate::navigation::{Scratch, Tiles, Walkable};
+use anyhow::{Context, Result};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque},
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
+const MAX_EXPLORE_STEPS: usize = 23;
+
 struct LocalReach {
     start: TilePoint,
-    extra: Option<TilePoint>,
     tiles: Arc<BTreeSet<TilePoint>>,
 }
 #[derive(Default)]
@@ -95,25 +98,29 @@ impl Grid {
                 && reachable.contains(p)
                 && center(*p).distance(from) > 3.
         };
+        let best = self
+            .frontier_tiles()
+            .intersection(&reachable)
+            .inspect(|_| {
+                self.candidates.fetch_add(1, Ordering::Relaxed);
+            })
+            .min_by(|a, b| {
+                center(**a)
+                    .distance(target)
+                    .total_cmp(&center(**b).distance(target))
+            })
+            .copied()
+            // Standing at the known edge nearest the target, with nothing revealed beyond, it is out of reach.
+            .filter(usable);
+        let closer = |e: &TilePoint| center(*e).distance(target);
         // Live: near-equal edges swapped as tiles were revealed, so trips flipped between two waypoints for minutes.
+        // Live: a kept edge outlived far better ones and Godlands trips walked away from the Godlands for minutes.
         let edge = kept
-            .filter(|(t, e)| *t == tile(target) && usable(e))
+            .filter(|(t, e)| {
+                *t == tile(target) && usable(e) && best.is_none_or(|b| closer(&b) + 8. > closer(e))
+            })
             .map(|(_, e)| e)
-            .or_else(|| {
-                self.frontier_tiles()
-                    .intersection(&reachable)
-                    .inspect(|_| {
-                        self.candidates.fetch_add(1, Ordering::Relaxed);
-                    })
-                    .min_by(|a, b| {
-                        center(**a)
-                            .distance(target)
-                            .total_cmp(&center(**b).distance(target))
-                    })
-                    .copied()
-                    // Standing at the known edge nearest the target, with nothing revealed beyond, it is out of reach.
-                    .filter(usable)
-            });
+            .or(best);
         self.performance
             .lock()
             .expect("bot timings poisoned")
@@ -158,87 +165,55 @@ impl Grid {
             .fetch_add(reached.len() as u64, Ordering::Relaxed);
         reached
     }
-    pub(super) fn nearby_reachable(
-        &self,
-        from: Pos,
-        extra: Option<TilePoint>,
-    ) -> Arc<BTreeSet<TilePoint>> {
+    pub(super) fn exploration_waypoint(&self, from: Pos, target: TilePoint) -> Result<TilePoint> {
         let start = tile(from);
-        let extra = extra
-            .filter(|p| {
-                (i32::from(p.0) - i32::from(start.0)).abs() > 24
-                    || (i32::from(p.1) - i32::from(start.1)).abs() > 24
-            })
-            .filter(|p| self.walkable.contains(p));
+        self.path(start, target)
+            .and_then(|path| path.into_iter().rev().take(MAX_EXPLORE_STEPS).next_back())
+            .with_context(|| format!("no exploration step from {start:?} to {target:?}"))
+    }
+    pub(super) fn exploration_tiles(&self, from: Pos) -> Arc<BTreeSet<TilePoint>> {
+        let start = tile(from);
         let mut cache = self
             .local_reached
             .lock()
             .expect("local navigation cache poisoned");
         if let Some(old) = &*cache
             && old.start == start
-            && old.extra == extra
         {
             self.cache_hits.fetch_add(1, Ordering::Relaxed);
+            self.candidates
+                .fetch_add(old.tiles.len() as u64, Ordering::Relaxed);
             return old.tiles.clone();
         }
         let measuring = crate::performance::Measure::start();
-        let mut targets = Scratch::new(self.dimensions);
-        for x in start.0.saturating_sub(24)..=start.0.saturating_add(24) {
-            for y in start.1.saturating_sub(24)..=start.1.saturating_add(24) {
-                if self.walkable.contains(&(x, y)) {
-                    targets.insert((x, y));
-                }
-            }
-        }
-        targets.insert(start);
-        if let Some(point) = extra {
-            targets.insert(point);
-        }
-        let mut remaining = targets.clone();
-        remaining.remove(&start);
         let mut visited = Scratch::new(self.dimensions);
         visited.insert(start);
-        let mut queue = VecDeque::from([start]);
-        // Stop only when every requested tile is proven reachable, or the entire component is exhausted.
-        while !remaining.is_empty()
-            && let Some((x, y)) = queue.pop_front()
-        {
+        let mut queue = VecDeque::from([(start, 0)]);
+        while let Some(((x, y), steps)) = queue.pop_front() {
+            // A tile across a barrier may be close on the map but take a long detour to visit.
+            if steps == MAX_EXPLORE_STEPS {
+                continue;
+            }
             for next in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] {
                 if self.walkable.contains(&next) && visited.insert(next) {
-                    remaining.remove(&next);
-                    queue.push_back(next);
+                    queue.push_back((next, steps + 1));
                 }
             }
         }
-        let nodes = visited.len();
-        let tiles: Arc<BTreeSet<_>> =
-            Arc::new(targets.points().filter(|p| visited.contains(p)).collect());
+        let nodes = visited.len() as u64;
+        let tiles: Arc<BTreeSet<_>> = Arc::new(visited.points().collect());
         *cache = Some(LocalReach {
             start,
-            extra,
             tiles: tiles.clone(),
         });
         drop(cache);
         self.searches.fetch_add(1, Ordering::Relaxed);
-        self.reachable_nodes
-            .fetch_add(nodes as u64, Ordering::Relaxed);
+        self.reachable_nodes.fetch_add(nodes, Ordering::Relaxed);
+        self.candidates.fetch_add(nodes, Ordering::Relaxed);
         let mut performance = self.performance.lock().expect("bot timings poisoned");
-        performance.count("local_reachability_nodes", nodes as u64);
+        performance.count("local_reachability_nodes", nodes);
         performance.work("local_reachability", measuring);
         tiles
-    }
-    pub(super) fn nearby<'a>(
-        &'a self,
-        reachable: &'a BTreeSet<TilePoint>,
-        from: Pos,
-    ) -> impl Iterator<Item = TilePoint> + 'a {
-        let (x, y) = tile(from);
-        (x.saturating_sub(24)..=x.saturating_add(24))
-            .flat_map(move |x| (y.saturating_sub(24)..=y.saturating_add(24)).map(move |y| (x, y)))
-            .filter(move |t| {
-                self.candidates.fetch_add(1, Ordering::Relaxed);
-                reachable.contains(t)
-            })
     }
     pub(super) fn frontier(&self, (x, y): TilePoint, width: i32, height: i32) -> bool {
         assert_eq!(
@@ -335,6 +310,93 @@ impl Grid {
             "searches":self.searches.load(Ordering::Relaxed),"cache_hits":self.cache_hits.load(Ordering::Relaxed),
             "reachable_nodes_visited":self.reachable_nodes.load(Ordering::Relaxed),"route_nodes_visited":self.route_nodes.load(Ordering::Relaxed)})
     }
+    /// Shortest walkable tile path, finish first, excluding the start.
+    pub(super) fn path(&self, start: TilePoint, finish: TilePoint) -> Option<Vec<TilePoint>> {
+        if !self.walkable.contains(&finish) {
+            return None;
+        }
+        // A sealed destination can be ruled out without flooding all reachable terrain from the player.
+        let measuring = crate::performance::Measure::start();
+        let mut queue = VecDeque::from([finish]);
+        let mut parent = HashMap::from([(finish, finish)]);
+        let mut visited = 0;
+        while let Some((x, y)) = queue.pop_front() {
+            visited += 1;
+            if (x, y) == start {
+                break;
+            }
+            for next in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
+                if (next == start || self.walkable.contains(&next)) && !parent.contains_key(&next) {
+                    parent.insert(next, (x, y));
+                    queue.push_back(next);
+                }
+            }
+        }
+        self.route_nodes.fetch_add(visited, Ordering::Relaxed);
+        {
+            let mut p = self.performance.lock().expect("bot timings poisoned");
+            p.count("route_nodes", visited);
+            p.work("routing", measuring);
+        }
+        let mut path = vec![];
+        let mut next = start;
+        while next != finish {
+            next = *parent.get(&next)?;
+            path.push(next);
+        }
+        path.reverse();
+        Some(path)
+    }
+    /// Cheapest 4-connected route from the start (excluded) to the finish, and its first breakable tile:
+    /// walkable 1, unknown 2, remembered breakable cover 4, anything else impassable, the finish included.
+    pub(super) fn cover_path(
+        &self,
+        start: TilePoint,
+        finish: TilePoint,
+        cover: &BTreeSet<TilePoint>,
+    ) -> Option<(Vec<TilePoint>, Option<TilePoint>)> {
+        let mut best = HashMap::from([(start, 0)]);
+        let mut parent = HashMap::new();
+        let mut queue = BinaryHeap::from([Reverse((0, start))]);
+        while let Some(Reverse((cost, at))) = queue.pop() {
+            if at == finish {
+                break;
+            }
+            if best.get(&at).is_some_and(|b| *b < cost) {
+                continue;
+            }
+            let (x, y) = at;
+            for next in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
+                let inside = next.0 >= 0
+                    && next.1 >= 0
+                    && i32::from(next.0) < self.dimensions.0
+                    && i32::from(next.1) < self.dimensions.1;
+                let step = if cover.contains(&next) {
+                    4
+                } else if self.walkable.contains(&next) {
+                    1
+                } else if inside && !self.known.contains(&next) {
+                    2
+                } else {
+                    continue;
+                };
+                if best.get(&next).is_none_or(|b| cost + step < *b) {
+                    best.insert(next, cost + step);
+                    parent.insert(next, at);
+                    queue.push(Reverse((cost + step, next)));
+                }
+            }
+        }
+        let mut path = vec![];
+        let mut next = finish;
+        while next != start {
+            path.push(next);
+            next = *parent.get(&next)?;
+        }
+        path.reverse();
+        let wall = path.iter().find(|p| cover.contains(p)).copied();
+        Some((path, wall))
+    }
     pub(super) fn next(&self, from: Pos, to: Pos) -> Option<Pos> {
         let start = tile(from);
         let finish = tile(to);
@@ -353,32 +415,10 @@ impl Grid {
         if start == finish {
             return None;
         }
-        let measuring = crate::performance::Measure::start();
-        let mut queue = VecDeque::from([start]);
-        let mut parent = HashMap::from([(start, start)]);
-        let mut visited = 0;
-        while let Some((x, y)) = queue.pop_front() {
-            visited += 1;
-            if (x, y) == finish {
-                break;
-            }
-            for next in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] {
-                if self.walkable.contains(&next) && !parent.contains_key(&next) {
-                    parent.insert(next, (x, y));
-                    queue.push_back(next);
-                }
-            }
-        }
-        self.route_nodes.fetch_add(visited, Ordering::Relaxed);
-        {
-            let mut p = self.performance.lock().expect("bot timings poisoned");
-            p.count("route_nodes", visited);
-            p.work("routing", measuring);
-        }
-        let mut next = finish;
-        while *parent.get(&next)? != start {
-            next = *parent.get(&next)?;
-        }
+        self.path_step(from, *self.path(start, finish)?.last()?)
+    }
+    pub(super) fn path_step(&self, from: Pos, next: TilePoint) -> Option<Pos> {
+        let start = tile(from);
         let target = center(next);
         if self.segment(from, target) {
             return Some(target);
@@ -400,5 +440,75 @@ impl Grid {
         [across, middle]
             .into_iter()
             .find(|p| p.distance(from) > 0.01 && self.segment(from, *p))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A direct corridor along y=5 with a detour of about 39 tiles around the south side; every other tile is wall.
+    // The walls of `blocked` are removed from the corridor, and `unknown` is left out of the known tiles.
+    fn corridor(unknown: Option<TilePoint>, blocked: &BTreeSet<TilePoint>) -> Grid {
+        let geometry = crate::navigation::Geometry::new(
+            (12, 24),
+            vec![1; 12 * 24],
+            &BTreeMap::from([(1, 1.)]),
+        );
+        let open: BTreeSet<TilePoint> = (1..=10)
+            .map(|x| (x, 5))
+            .chain((5..=20).map(|y| (3, y)))
+            .chain((3..=7).map(|x| (x, 20)))
+            .chain((5..=20).map(|y| (7, y)))
+            .collect();
+        let everything: Vec<TilePoint> =
+            (0..12).flat_map(|x| (0..24).map(move |y| (x, y))).collect();
+        let tiles = Arc::new(Tiles::new(
+            geometry,
+            everything.iter().copied().filter(|p| Some(*p) != unknown),
+        ));
+        let mut walkable = Walkable::new(tiles.clone());
+        for point in &everything {
+            if !open.contains(point) || blocked.contains(point) {
+                walkable.remove(point);
+            }
+        }
+        Grid {
+            walkable,
+            known: tiles,
+            dimensions: (12, 24),
+            ..Grid::default()
+        }
+    }
+
+    #[test]
+    fn cover_path_goes_through_cheap_cover_and_reports_the_first_wall() {
+        let cover = BTreeSet::from([(4, 5), (5, 5), (6, 5)]);
+        let (path, wall) = corridor(None, &cover)
+            .cover_path((1, 5), (10, 5), &cover)
+            .unwrap();
+        assert_eq!(path.len(), 9);
+        assert_eq!(wall, Some((4, 5)));
+    }
+
+    #[test]
+    fn cover_path_takes_the_detour_when_the_cover_is_indestructible() {
+        let cover = BTreeSet::from([(4, 5), (5, 5), (6, 5)]);
+        let (path, wall) = corridor(None, &cover)
+            .cover_path((1, 5), (10, 5), &BTreeSet::new())
+            .unwrap();
+        assert!(path.len() > 30, "{path:?}");
+        assert_eq!(wall, None);
+        assert!(!path.iter().any(|p| cover.contains(p)));
+    }
+
+    #[test]
+    fn cover_path_crosses_unknown_tiles() {
+        let (path, wall) = corridor(Some((5, 5)), &BTreeSet::new())
+            .cover_path((1, 5), (10, 5), &BTreeSet::new())
+            .unwrap();
+        assert_eq!(path.len(), 9);
+        assert!(path.contains(&(5, 5)));
+        assert_eq!(wall, None);
     }
 }

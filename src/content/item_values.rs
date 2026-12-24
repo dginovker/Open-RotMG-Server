@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const CATALOG: &str = include_str!("../../data/bot-item-values.json");
 pub(crate) const DEFENSE: i32 = 2592;
+pub(crate) const LIFE: i32 = 2793;
 
 /// Game reference units: 12 = one DEF by definition, not an observed market price.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -294,7 +295,7 @@ impl ItemValues {
         for (kind, id) in [
             (2593, "w001"),
             (2636, "w002"),
-            (2793, "w006"),
+            (LIFE, "w006"),
             (2878, "w112"),
         ] {
             let record = selected.get(&kind).context("missing guide denomination")?;
@@ -392,6 +393,49 @@ impl ItemValues {
                 );
             }
             values.insert(kind, value);
+        }
+        // Owner-accepted starting prices from the later community wiki (~2013), not 2012 evidence.
+        for (name, denomination, quantity) in [
+            ("Chicken Leg of Doom", LIFE, 3),
+            ("Anatis Staff", LIFE, 1),
+            ("America Ring", LIFE, 1),
+            ("Gold Medal", DEFENSE, 2),
+            ("Silver Medal", DEFENSE, 1),
+            ("Bronze Medal", DEFENSE, 1),
+        ] {
+            let object = objects
+                .values()
+                .find(|o| o.name == name)
+                .with_context(|| format!("unknown owner-priced item {name}"))?;
+            ensure!(
+                !object.soulbound && !object.unsupported_equipment,
+                "owner-priced {name} cannot be traded"
+            );
+            let unit = denominations[&denomination];
+            values.insert(
+                i32::from(object.kind),
+                Valuation {
+                    range: Some(ValueRange {
+                        min: unit.min * quantity,
+                        max: unit.max * quantity,
+                    }),
+                    relation: Some(Relation {
+                        denomination,
+                        quantity: ValueRange {
+                            min: 12 * quantity,
+                            max: 12 * quantity,
+                        },
+                    }),
+                    evidence: Some(Evidence {
+                        record: "owner-wiki-2013".into(),
+                        source: "owner".into(),
+                        kind: "owner_accepted".into(),
+                        date: "2026-12-17".into(),
+                        build: None,
+                    }),
+                    ineligible_reason: None,
+                },
+            );
         }
         Ok(Self(values))
     }

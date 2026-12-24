@@ -38,7 +38,7 @@ fn dump(path: &Path) -> Vec<(String, Vec<Vec<Value>>)> {
         .collect()
 }
 fn schema21(path: &Path) {
-    Connection::open(path).unwrap().execute_batch("ALTER TABLE collections DROP COLUMN source; DROP TABLE portable_history; DROP TABLE portable_consumed_levels; DROP TABLE portable_assists; DROP TABLE account_origins; DROP TABLE save_namespace; PRAGMA user_version=21;").unwrap();
+    Connection::open(path).unwrap().execute_batch("DROP TABLE world_entitlements; DROP TABLE world_events; ALTER TABLE collections DROP COLUMN source; DROP TABLE portable_history; DROP TABLE portable_consumed_levels; DROP TABLE portable_assists; DROP TABLE account_origins; DROP TABLE save_namespace; PRAGMA user_version=21;").unwrap();
 }
 fn ack(path: &Path) -> serde_json::Value {
     let bytes = std::fs::read(format!("{}.ack.json", path.display())).unwrap();
@@ -49,13 +49,13 @@ fn ack(path: &Path) -> serde_json::Value {
     assert_eq!(a["operation"], "pre-migration");
     assert_eq!(a["process"], std::process::id());
     assert_eq!(a["backup"], path.to_str().unwrap());
-    assert_eq!(a["target_schema"], 23);
+    assert_eq!(a["target_schema"], 25);
     a
 }
 #[tokio::test]
-async fn startup_backup_schema21_22_and_23_are_verified_unconditional_and_keep_credentials() {
+async fn startup_backup_schema21_to_25_are_verified_unconditional_and_keep_credentials() {
     let content = Content::load(Path::new("data")).unwrap();
-    for version in [21, 22, 23] {
+    for version in [21, 22, 23, 25] {
         let root = root();
         let state = root.join("state");
         let dbpath = state.join("game.db");
@@ -76,7 +76,17 @@ async fn startup_backup_schema21_22_and_23_are_verified_unconditional_and_keep_c
         if version == 21 {
             schema21(&dbpath);
         } else if version == 22 {
-            Connection::open(&dbpath).unwrap().execute_batch("ALTER TABLE collections DROP COLUMN source; PRAGMA user_version=22;").unwrap();
+            Connection::open(&dbpath)
+                .unwrap()
+                .execute_batch(
+                    "DROP TABLE world_entitlements; DROP TABLE world_events; ALTER TABLE collections DROP COLUMN source; PRAGMA user_version=22;",
+                )
+                .unwrap();
+        } else if version == 23 {
+            Connection::open(&dbpath)
+                .unwrap()
+                .execute_batch("DROP TABLE world_entitlements; DROP TABLE world_events; PRAGMA user_version=23;")
+                .unwrap();
         }
         let before = dump(&dbpath);
         let backup = root.join("backups/first.db");
@@ -104,11 +114,11 @@ async fn startup_backup_schema21_22_and_23_are_verified_unconditional_and_keep_c
                 .unwrap()
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
                 .unwrap(),
-            23
+            25
         );
         let next = root.join("backups/next.db");
         pre_migration_backup(&state, &next, &content, &lock).unwrap();
-        assert_eq!(ack(&next)["source_schema"], 23);
+        assert_eq!(ack(&next)["source_schema"], 25);
         assert!(StateLock::acquire(&state).is_err());
         drop(store);
         drop(lock);
@@ -181,7 +191,7 @@ fn startup_backup_refuses_bad_sources_or_existing_destinations_without_creating_
                 "corrupt" => std::fs::write(&path, b"not SQLite").unwrap(),
                 "unsupported" => Connection::open(&path)
                     .unwrap()
-                    .execute_batch("PRAGMA user_version=24;")
+                    .execute_batch("PRAGMA user_version=26;")
                     .unwrap(),
                 "foreign" => {
                     std::fs::remove_file(&path).unwrap();

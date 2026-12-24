@@ -1,6 +1,145 @@
 use super::*;
 
 #[test]
+fn snake_pit_breaks_reachable_cover_before_chasing_distant_cover() {
+    use crate::{
+        content::{Cell, Map},
+        world::{Controller, World, view::VisibleObject},
+    };
+    let (content, mut view) = super::super::quest_tests::fixture();
+    let (near, other, far) = (center((10, 13)), center((7, 10)), center((16, 10)));
+    let target = center((18, 10));
+    let mut cells = vec![
+        Cell {
+            ground: 1,
+            object: None,
+            config: String::new(),
+            terrain: 0,
+            region: 0
+        };
+        128 * 128
+    ];
+    for p in [near, other, far] {
+        let (x, y) = tile(p);
+        cells[y as usize * 128 + x as usize].object = Some(0x172);
+    }
+    for x in [2, 18] {
+        cells[10 * 128 + x].ground = 255;
+    }
+    view.tiles = Arc::new(crate::navigation::Tiles::new(
+        crate::navigation::Geometry::new(
+            (128, 128),
+            cells.iter().map(|cell| cell.ground).collect(),
+            &content.grounds,
+        ),
+        (0..128).flat_map(|x| (0..128).map(move |y| (x, y))),
+    ));
+    let content = Arc::new(content);
+    let mut world = World::new(
+        content.clone(),
+        Arc::new(Map {
+            elevation: None,
+            width: 128,
+            height: 128,
+            cells,
+            spawns: vec![(view.position.x, view.position.y)],
+        }),
+    )
+    .unwrap();
+    let mut character = Character::fresh(content.get(0x31d).unwrap()).unwrap();
+    character.id = 1;
+    character.account = 1;
+    character.name = "CoverTester".into();
+    character.items[0] = 0xa01;
+    let player = world.enter(character, None).unwrap();
+    world.players.get_mut(&player).unwrap().controller = Controller::Autonomous;
+    view.session.player = player;
+    view.character.class = 0x31d;
+    view.character.items[..4].copy_from_slice(&world.players[&player].character.items[..4]);
+    view.map.name = "Snake Pit".into();
+    view.map.template = Some("snake-pit".into());
+    view.objects[0].id = -10;
+    view.objects[0].kind = 0x917;
+    view.objects[0].position = target;
+    view.objects[0].condition_mask = Some(crate::condition::bit(crate::condition::INVULNERABLE));
+    view.quest = Some(-10);
+    let walls: Vec<_> = [near, other, far]
+        .into_iter()
+        .map(|pos| {
+            let wall = world
+                .entities
+                .values()
+                .find(|e| tile(e.pos) == tile(pos) && e.kind == 0x172)
+                .unwrap();
+            VisibleObject {
+                id: wall.id,
+                account: None,
+                kind: wall.kind,
+                name: String::new(),
+                position: pos,
+                hp: wall.hp,
+                max_hp: wall.hp,
+                level: None,
+                equipped: vec![],
+                contents: vec![],
+                blocks: true,
+                usable: false,
+                condition_mask: Some(0),
+            }
+        })
+        .collect();
+    let (first, second, distant) = (walls[0].id, walls[1].id, walls[2].id);
+    view.objects.extend(walls);
+    let mut brain = Brain::new(ARCHETYPES[1], &view);
+    let chosen = brain.decide(&view, &content).unwrap();
+    assert_eq!(chosen.goal, Goal::Break(first));
+    assert_eq!(chosen.aim.map(tile), Some(tile(near)));
+    brain.goal = chosen.goal;
+
+    // A moving quest should not pull fire off cover that can still be broken.
+    view.objects[0].position = center((2, 10));
+    view.tick += 5;
+    view.time_ms += 250;
+    let kept = brain.decide(&view, &content).unwrap();
+    assert_eq!(kept.goal, Goal::Break(first));
+    assert_eq!(kept.aim.map(tile), Some(tile(near)));
+    // A kept wall that needs a walk loses to one that can be shot right now.
+    brain.goal = Goal::Break(distant);
+    view.tick += 5;
+    view.time_ms += 250;
+    let shootable = brain.decide(&view, &content).unwrap();
+    assert_ne!(shootable.goal, Goal::Break(distant));
+    assert!(shootable.movement.is_none() && shootable.aim.is_some());
+    brain.goal = kept.goal;
+    execute_inputs(
+        &mut world,
+        (player, 1, 1),
+        kept.movement,
+        kept.aim,
+        None,
+        40,
+    )
+    .unwrap();
+    for _ in 0..40 {
+        world.step();
+    }
+    crate::world::drain_events(&mut world).unwrap();
+    assert!(
+        world.entities.get(&first).is_none(),
+        "held fire should destroy the chosen wall"
+    );
+    assert_eq!(world.entities[&second].hp, 100);
+    assert_eq!(world.entities[&distant].hp, 100);
+    view.objects.retain(|object| object.id != first);
+    view.tick += 5;
+    view.time_ms += 250;
+    assert_eq!(
+        brain.decide(&view, &content).unwrap().goal,
+        Goal::Break(second)
+    );
+}
+
+#[test]
 fn off_axis_known_corner_admits_actual_safe_keys_and_makes_progress() {
     use crate::{
         content::{Cell, Map},
@@ -37,6 +176,7 @@ fn off_axis_known_corner_admits_actual_safe_keys_and_makes_progress() {
     let mut w = World::new(
         content.clone(),
         Arc::new(Map {
+            elevation: None,
             width: 128,
             height: 128,
             cells,
@@ -114,6 +254,7 @@ fn full_occupy_wall_route_reaches_goal_through_ordinary_held_inputs() {
             let mut world = World::new(
                 Arc::new(content.clone()),
                 Arc::new(Map {
+                    elevation: None,
                     width: 128,
                     height: 128,
                     cells: cells.clone(),
@@ -249,7 +390,7 @@ fn mouse_aimed_spell_uses_actual_cursor_and_tome_does_not_move_it() {
         content::Map,
         world::{Controller, World},
     };
-    let content = Arc::new(Content::load(std::path::Path::new("data")).unwrap());
+    let content = Arc::new(crate::world::test_content());
     let map = Arc::new(Map::load(std::path::Path::new("data/tutorial.wmap"), &content).unwrap());
     let mut w = World::new(content.clone(), map).unwrap();
     for (n, class) in [crate::content::WIZARD, crate::content::PRIEST]
@@ -300,6 +441,139 @@ fn mouse_aimed_spell_uses_actual_cursor_and_tome_does_not_move_it() {
             );
         }
     }
+}
+
+#[test]
+fn trap_cast_waits_for_walkable_cursor_without_releasing_movement() {
+    use crate::{
+        content::{Cell, Map},
+        world::{Controller, World},
+    };
+    let content = Arc::new(crate::world::test_content());
+    let mut cells = vec![
+        Cell {
+            ground: 1,
+            object: None,
+            config: String::new(),
+            terrain: 0,
+            region: 0,
+        };
+        16 * 16
+    ];
+    cells[10 * 16 + 12].ground = 255;
+    let mut w = World::new(
+        content.clone(),
+        Arc::new(Map {
+            elevation: None,
+            width: 16,
+            height: 16,
+            cells,
+            spawns: vec![(10.5, 10.5)],
+        }),
+    )
+    .unwrap();
+    let mut ch = Character::fresh(content.get(0x322).unwrap()).unwrap();
+    ch.id = 1;
+    ch.account = 1;
+    let id = w.enter(ch, None).unwrap();
+    w.players.get_mut(&id).unwrap().controller = Controller::Autonomous;
+    let session = (id, 1, 1);
+    let (blocked, desired) = (center((12, 10)), center((14, 10)));
+    let movement = Some(center((10, 13)));
+    let cast = || {
+        Some(Action::Use {
+            slot: 1,
+            x: desired.x,
+            y: desired.y,
+        })
+    };
+    execute_inputs(&mut w, session, None, Some(blocked), None, 1).unwrap();
+    w.step();
+    assert!(!w.walkable(w.players[&id].inputs.as_ref().unwrap().cursor.unwrap()));
+    assert!(w.walkable(desired));
+
+    let mana = w.players[&id].character.mp;
+    let start = w.players[&id].pos;
+    execute_inputs(&mut w, session, movement, None, cast(), 1).unwrap();
+    assert_eq!(w.players[&id].character.mp, mana);
+    w.step();
+    assert!(w.players[&id].pos.y > start.y);
+    execute_inputs(&mut w, session, movement, None, cast(), 1).unwrap();
+    assert!(
+        w.players[&id].character.mp < mana,
+        "legal cursor casts the trap"
+    );
+
+    let start = w.players[&id].pos;
+    w.players.get_mut(&id).unwrap().character.mp = 0;
+    execute_inputs(&mut w, session, movement, None, cast(), 1).unwrap();
+    w.step();
+    assert!(
+        w.players[&id].pos.y > start.y,
+        "cast refusal keeps movement"
+    );
+}
+
+#[test]
+fn inventory_action_waits_out_xp_save_without_dropping_movement() {
+    use crate::{
+        content::{Cell, Map},
+        world::{Controller, Slot, World},
+    };
+    let content = Arc::new(crate::world::test_content());
+    let cell = Cell {
+        ground: 1,
+        object: None,
+        config: String::new(),
+        terrain: 0,
+        region: 0,
+    };
+    let mut w = World::new(
+        content.clone(),
+        Arc::new(Map {
+            elevation: None,
+            width: 16,
+            height: 16,
+            cells: vec![cell; 16 * 16],
+            spawns: vec![(8.5, 4.5)],
+        }),
+    )
+    .unwrap();
+    let mut ch = Character::fresh(content.get(0x322).unwrap()).unwrap();
+    ch.id = 1;
+    ch.account = 1;
+    let id = w.enter(ch, None).unwrap();
+    w.players.get_mut(&id).unwrap().controller = Controller::Autonomous;
+    w.players
+        .get_mut(&id)
+        .unwrap()
+        .queue_experience(10, None, false)
+        .unwrap();
+    assert_eq!(w.pending_progress_where(|_, _| true).len(), 1);
+    let kind = w.players[&id].character.items[0];
+    let drop = Some(Action::Drop {
+        slot: Slot {
+            object: id,
+            slot: 0,
+            kind,
+        },
+    });
+    let start = w.players[&id].pos;
+    let goal = Some(Pos {
+        x: start.x,
+        y: start.y + 3.,
+    });
+    assert!(
+        execute_inputs(&mut w, (id, 1, 1), goal, None, drop, 1)
+            .unwrap()
+            .is_none()
+    );
+    w.step();
+    assert!(
+        w.players[&id].pos.y > start.y,
+        "movement survives the held item action"
+    );
+    assert_eq!(w.players[&id].character.items[0], kind);
 }
 
 #[tokio::test]
@@ -465,7 +739,8 @@ async fn virtual_inputs_execute_held_diagonal_and_actual_cursor_between_decision
                 .is_none()
         );
     }
-    app.world
+    let plan = app
+        .world
         .for_player(id)
         .call(move |w| {
             assert!(
@@ -475,12 +750,31 @@ async fn virtual_inputs_execute_held_diagonal_and_actual_cursor_between_decision
                 execute_inputs(w, session, None, Some(Pos { x: f32::NAN, y: 1. }), None, 6)
                     .is_err()
             );
-            w.players.get_mut(&id).unwrap().pending = true;
+            let plan = w.drop_item(
+                id,
+                crate::world::Slot {
+                    object: id,
+                    slot: 0,
+                    kind: w.players[&id].character.items[0],
+                },
+            )?;
             w.step();
             let p = &w.players[&id];
             let state = p.inputs.as_ref().unwrap();
             assert!(!state.fire && state.cursor.is_some() && state.keys == [0, 0]);
-            w.players.get_mut(&id).unwrap().pending = false;
+            Ok(plan)
+        })
+        .await
+        .unwrap();
+    assert!(
+        server::inventory(&app, id, move |_| Ok(Some(plan)))
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    app.world
+        .for_player(id)
+        .call(move |w| {
             w.step();
             assert!(
                 !w.players[&id].inputs.as_ref().unwrap().fire,
@@ -550,6 +844,7 @@ fn travel_beside_a_tree_row_off_center_keeps_moving() {
     let mut world = World::new(
         Arc::new(content.clone()),
         Arc::new(Map {
+            elevation: None,
             width: 128,
             height: 128,
             cells,
@@ -628,6 +923,7 @@ fn travel_through_a_one_tile_tree_corridor_off_center_keeps_moving() {
     let mut world = World::new(
         Arc::new(content.clone()),
         Arc::new(Map {
+            elevation: None,
             width: 128,
             height: 128,
             cells,

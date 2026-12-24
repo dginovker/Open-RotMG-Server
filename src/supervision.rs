@@ -33,6 +33,10 @@ pub fn world(world: i32, tick: u64) -> Scope {
         npc: None,
     }))
 }
+pub fn current_world() -> Option<i32> {
+    CONTEXT.get().world
+}
+#[cfg(test)]
 pub fn npc(id: i32, kind: u16) -> Scope {
     let old = CONTEXT.get();
     CONTEXT.set(ContextIds {

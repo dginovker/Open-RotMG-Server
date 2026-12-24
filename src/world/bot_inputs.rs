@@ -34,6 +34,10 @@ pub(crate) struct Inputs {
     pub cursor: Option<Pos>,
     pub fire: bool,
     #[serde(skip)]
+    pub(crate) preferred_quest: Option<i32>,
+    #[serde(skip)]
+    pub(crate) unreachable_targets: BTreeMap<i32, u64>,
+    #[serde(skip)]
     waypoint: Option<Pos>,
     #[serde(skip)]
     anchor: Option<Pos>,
@@ -125,7 +129,7 @@ impl Directory {
         let world = self.location(id)?;
         let p = &self.worlds[&world].players[&id];
         ensure!(
-            p.controller == Controller::Autonomous && p.active() && !p.pending,
+            p.controller == Controller::Autonomous && p.active() && p.live_actions_unlocked(),
             "bot chat source is not ready"
         );
         ensure!(
@@ -182,7 +186,7 @@ impl World {
         let revision = composition
             .revision
             .context("composition has no admitted inventory revision")?;
-        if !p.active() || p.pending || revision != p.character.revision {
+        if !p.active() || !p.live_actions_unlocked() || revision != p.character.revision {
             return Ok(false);
         }
         self.bot_inputs(session, None, None, 1)?;
@@ -215,7 +219,7 @@ impl World {
             "virtual input identity changed"
         );
         ensure!(
-            p.active() && !p.pending,
+            p.active() && p.live_actions_unlocked(),
             controller("virtual input player is not ready")
         );
         ensure!(
@@ -244,10 +248,14 @@ impl World {
             .players
             .get_mut(&id)
             .expect("virtual input player missing");
-        if p.inputs.is_none() && p.controller == Controller::Autonomous && p.active() && !p.pending
+        if p.inputs.is_none()
+            && p.controller == Controller::Autonomous
+            && p.active()
+            && p.live_actions_unlocked()
         {
             p.inputs = Some(Inputs::default());
         }
+        let unlocked = p.live_actions_unlocked();
         let Some(input) = &mut p.inputs else {
             return;
         };
@@ -265,7 +273,7 @@ impl World {
             return;
         }
         input.translate(p.pos);
-        if p.pending {
+        if !unlocked {
             input.release();
             input.composition = Composition::default();
             p.bot_aim = None;

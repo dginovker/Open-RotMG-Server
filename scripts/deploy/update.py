@@ -29,7 +29,9 @@ BACKUPS = Path('/opt/openrotmg-backup')
 CONFIG = Path('/etc/openrotmg/config.json')
 ANNOUNCE_TOKEN = Path('/etc/openrotmg/discord-link-token')
 # Give players time to finish safely before cutover: https://github.com/OpenRotMG/Open-RotMG-Server/issues/689
-RESTART_NOTICE_SECONDS = 90
+RESTART_NOTICE_SECONDS = 180
+# Leaves the 240-minute deploy job time for its build, rehearsal, backups and countdown.
+SAFE_RESTART_WAIT = 150 * 60
 DRAIN_TIMEOUT = 20
 DRAIN_HTTP_TIMEOUT = 3
 LAST_BACKUP = Path('/var/lib/openrotmg-backup/last-success.json')
@@ -137,12 +139,10 @@ def retain_deployments(apply=True):
                 and not stage.is_symlink(), 'Unsafe retained stage: ' + str(stage))
         if not stage.exists() and receipt['state'] == 'failed':
             continue
-        valid = stage.exists() and [stage.stat().st_dev, stage.stat().st_ino] == receipt['stage_identity']
-        revision = (stage / 'REVISION').read_text().strip() if valid else None
-        valid = valid and revision in metadata and not any(p.is_symlink() for p in stage.rglob('*'))
-        if not valid or files(stage) != metadata[revision]['manifest'] or any(stage == p or stage in p.parents for p in running):
+        # Pinning every stage whose files drifted kept them forever and filled the disk; only a running stage is kept.
+        if any(stage == p or stage in p.parents for p in running):
             keep.add(work)
-            pinned.append({'path': str(work), 'reason': 'stage identity, contents or use requires review'})
+            pinned.append({'path': str(work), 'reason': 'stage is in use'})
     protected = {LIVE}
     revisions = {live_revision}
     for work in keep:
@@ -177,15 +177,6 @@ def retain_deployments(apply=True):
             if not re.fullmatch('[0-9a-f]{40}', bundle.name) or bundle == current or bundle.name in revisions:
                 continue
             if any(bundle == p or bundle in p.parents for p in running):
-                revisions.add(bundle.name)
-                continue
-            mapping = {'backup.py': 'scripts/backups/backup.py', 'openrotmg': 'openrotmg', 'REVISION': 'REVISION',
-                       'openrotmg-backup.sh': 'scripts/backups/openrotmg-backup.sh'}
-            manifest = metadata[bundle.name]['manifest'] if bundle.name in metadata else {}
-            mapping.update({n: n for n in manifest if n.startswith('data/')})
-            valid = all(n in manifest for n in mapping.values()) and bundle.is_dir() and not bundle.is_symlink()
-            if not valid or any(p.is_symlink() for p in bundle.rglob('*')) or files(bundle) != {n: manifest[s] for n, s in mapping.items()}:
-                pinned.append({'path': str(bundle), 'reason': 'backup tool provenance requires review'})
                 revisions.add(bundle.name)
                 continue
             remove.add(bundle)
@@ -260,7 +251,32 @@ def rows(path):
         return {table: [dict(row) for row in db.execute('SELECT * FROM "' + table.replace('"', '""') + '" ORDER BY 1')] for table in tables}
 
 
+def accept_origin_loss(before, after):
+    # The rehearsal never hosts the copied Store's live worlds, so it settles their in-flight events as origin-lost,
+    # exactly as the real restart will; live loot made this fail most deploys after the XML runtime.
+    current = {row['event']: row for row in after.get('world_events', [])}
+    lost = set()
+    for row in before.get('world_events', []):
+        new = current.get(row['event'])
+        if new is None or row['status'] == 3 or new['status'] != 3:
+            continue
+        reconciliation = json.loads(new['result'])['reconciliation']
+        require({k: v for k, v in new.items() if k not in ('status', 'result')}
+                == {k: v for k, v in row.items() if k not in ('status', 'result')}
+                and reconciliation['previous_status'] == row['status']
+                and reconciliation['previous_result'] == (row['result'] and json.loads(row['result']))
+                and reconciliation['disposition'] in ('origin_lost', 'aborted_origin_lost', 'committed_effect_origin_lost'),
+                f'World event {row["event"]} changed without an origin-loss reconciliation')
+        lost.add(row['event'])
+    events = [current[row['event']] if row['event'] in lost else row for row in before.get('world_events', [])]
+    entitlements = [{**row, 'status': 2} if row['event'] in lost and row['status'] == 0 else row
+                     for row in before.get('world_entitlements', [])]
+    return {**before, **({'world_events': events} if 'world_events' in before else {}),
+            **({'world_entitlements': entitlements} if 'world_entitlements' in before else {})}
+
+
 def verify_migration(before, after):
+    before = accept_origin_loss(before, after)
     # Only old lazy Vaults gain intentionally provisioned rows; current paid state is never repaired.
     if 'vaults' in before and all('vault_mask' not in row for row in before.get('accounts', [])):
         existing = {row['account'] for row in before['vaults']}
@@ -306,8 +322,12 @@ def verify_migration(before, after):
                 for table, data in before.items()), 'Migration changed existing records')
 
 
-def ready(port, process=None):
-    deadline = time.monotonic() + 45
+# The shadow runs at user.slice CPUWeight 1 behind live players; plus its 20 s stop it must stay under the server's 300 s retention grace.
+SHADOW_READINESS_SECONDS = 240
+
+
+def ready(port, process=None, seconds=45):
+    deadline = time.monotonic() + seconds
     while True:
         if process is not None:
             require(process.poll() is None, 'Rehearsal exited before readiness; inspect shadow.log')
@@ -349,7 +369,12 @@ def start_backup():
 
 
 def install_backups(stage):
-    state = subprocess.check_output(['systemctl', 'show', 'openrotmg-backup', '-p', 'ActiveState', '--value'], text=True).strip()
+    # The daily 02:00 backup can still be running; its unit times out after 30 minutes.
+    deadline = time.monotonic() + 35 * 60
+    while (state := subprocess.check_output(['systemctl', 'show', 'openrotmg-backup', '-p', 'ActiveState', '--value'], text=True).strip()) == 'activating':
+        require(time.monotonic() < deadline, 'Backup service stayed activating for 35 minutes; inspect its journal')
+        print(json.dumps({'waiting_for_backup': state}), flush=True)
+        time.sleep(30)
     require(state == 'inactive', f'Backup service is {state}; inspect its journal before retrying')
     run('runuser', '-u', 'openrotmg', '--', sys.executable, '-B', '-W', 'error::ResourceWarning',
         '-m', 'unittest', 'discover', '-s', str(stage / 'scripts/backups'), '-p', 'test_*.py')
@@ -403,10 +428,13 @@ def warn_restart(config):
     process = drain_process(config)
     pending = restart_request(config, process, 'begin', owner=secrets.token_hex(32), seconds=RESTART_NOTICE_SECONDS)
     require(pending['state'] == 'pending', 'Restart countdown was not acknowledged')
-    notice = 'Server restarting in ' + str(RESTART_NOTICE_SECONDS) + ' seconds to apply an update.'
-    result = announce(config, notice)
-    require(result is not None, 'Running server did not acknowledge restart warning')
-    print(json.dumps({'restart_warning': notice, 'seconds': RESTART_NOTICE_SECONDS, **result}), flush=True)
+    def warn(seconds):
+        notice = 'Server restarting in ' + str(seconds) + ' seconds to apply an update.'
+        result = announce(config, notice)
+        require(result is not None, 'Running server did not acknowledge restart warning')
+        print(json.dumps({'restart_warning': notice, 'seconds': seconds, **result}), flush=True)
+    warn(RESTART_NOTICE_SECONDS)
+    reminders = [30, 10, 2]
     deadline = time.monotonic() + RESTART_NOTICE_SECONDS
     while time.monotonic() < deadline:
         time.sleep(max(0, min(1, deadline - time.monotonic())))
@@ -414,6 +442,8 @@ def warn_restart(config):
         if pending['state'] == 'cancelled':
             raise RestartCancelled(pending['actor_id'])
         require(pending['state'] == 'pending', 'Restart countdown is no longer pending')
+        if reminders and deadline - time.monotonic() <= reminders[0]:
+            warn(reminders.pop(0))
     return {'process': process, 'receipt': pending['receipt']}
 
 
@@ -483,6 +513,78 @@ def drain_request(config, operation, receipt=None):
     require(receipt is None or returned == receipt, 'Stale drain receipt returned')
     require(value['state'] != 'ready' or not value['errors'], 'Ready drain returned errors')
     return value
+
+
+def current_hazards(config):
+    if subprocess.check_output(['systemctl', 'show', 'openrotmg', '-p', 'ActiveState', '--value'], text=True).strip() != 'active':
+        return []
+    hazards = lifecycle_request(config, 'restart-hazards', {})['hazards']
+    require(isinstance(hazards, list) and all(isinstance(h, str) for h in hazards), 'Invalid restart hazards')
+    return hazards
+
+
+def wait_for_safe_restart(config, revision, deadline):
+    """A restart resets near-closed Realms and ejects endgame players, so the countdown waits for a gap."""
+    while hazards := current_hazards(config):
+        print(json.dumps({'restart_deferred': hazards}), flush=True)
+        require(time.monotonic() < deadline, 'No safe restart window; no cutover performed: ' + '; '.join(hazards))
+        time.sleep(60)
+        require(main_revision() == revision, 'Main advanced while waiting for a safe restart; no cutover performed')
+
+
+class Output(io.TextIOBase):
+    """GitHub cancels or times out the job's SSH session; a closed pipe must not abort a countdown or cutover."""
+    def __init__(self, stream, log):
+        self.stream, self.log, self.detached = stream, log, False
+
+    def write(self, text):
+        self.log.write(text)
+        self.log.flush()
+        if not self.detached:
+            try:
+                self.stream.write(text)
+                self.stream.flush()
+            except BrokenPipeError:
+                self.detached = True
+                self.log.write('\n' + json.dumps({'output': 'detached', 'at': time.time()}) + '\n')
+        return len(text)
+
+
+def safe_restart_lock(config, revision):
+    deadline = time.monotonic() + SAFE_RESTART_WAIT
+    while True:
+        wait_for_safe_restart(config, revision, deadline)
+        lock = LAST_BACKUP.with_name('backup.lock').open('rb')
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        # A scheduled backup can hold this lock for 25 minutes, long enough for a Realm to near its close.
+        if not current_hazards(config):
+            return lock
+        lock.close()
+
+
+def restart_live(config):
+    """Dated content such as the snowy Nexus is chosen at process start, so the live release restarts through the deploy gate."""
+    revision = (LIVE / 'REVISION').read_text().strip()
+    require(main_revision() == revision, 'Main differs from the live release; its deploy will restart the server')
+    work = ROOT / 'restarts' / str(time.time_ns())
+    work.mkdir(mode=0o700, parents=True)
+    with safe_restart_lock(config, revision):
+        warned = warn_restart(config)
+        require(warned, 'Server is not running; nothing to restart')
+        decision = restart_request(config, warned['process'], 'consume', receipt=warned['receipt'])
+        if decision['state'] == 'cancelled':
+            require(announce(config, 'Server restart cancelled. This countdown will not restart the server.') is not None,
+                    'Restart cancelled but announcement was not acknowledged')
+            raise RestartCancelled(decision['actor_id'])
+        require(decision['state'] == 'consumed', 'Restart cutover was not acknowledged')
+        try:
+            stop_prepared(config, work, warned['process'])
+        except DrainRefused as refused:
+            run('systemctl', 'stop', 'openrotmg.service')
+            print(json.dumps({'stopping_undrained_server': str(refused)}), flush=True)
+        run('systemctl', 'start', 'openrotmg.service')
+        ready(int(config['bind'].rsplit(':', 1)[1]))
+    print(json.dumps({'restarted': revision}), flush=True)
 
 
 class RestartCancelled(RuntimeError):
@@ -597,6 +699,8 @@ def rehearse(stage, work, config):
     before = rows(shadow / 'game.db')
     cfg = {**config, 'bind': '127.0.0.1:18939', 'data': str(stage / 'data'),
            'state': str(shadow), 'shore_bots': False, 'bot_llm': False}
+    # A migration rehearsal must never bind the live server's public game socket.
+    cfg.pop('native', None)
     path = work / 'shadow.json'
     path.write_text(json.dumps(cfg))
     with (work / 'shadow.log').open('w') as log:
@@ -606,7 +710,7 @@ def rehearse(stage, work, config):
         process = subprocess.Popen([str(stage / 'openrotmg'), '--config', str(path)],
                                    stdout=log, stderr=subprocess.STDOUT)
         try:
-            health = ready(18939, process)
+            health = ready(18939, process, SHADOW_READINESS_SECONDS)
             require(health['players'] == health['bots'] == health['qa_actors'] == 0, 'Unexpected rehearsal actors')
         finally:
             if process.poll() is None:
@@ -666,8 +770,7 @@ def deploy(stage, work, metadata, config):
     install_backups(stage)
     require(files(stage) == metadata['manifest'], 'Rehearsal changed release files')
     require(main_revision() == metadata['revision'], 'Main advanced during rehearsal; no cutover performed')
-    with LAST_BACKUP.with_name('backup.lock').open('rb') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with safe_restart_lock(config, metadata['revision']):
         try:
             warned = warn_restart(config)
             current = main_revision() == metadata['revision']
@@ -851,11 +954,14 @@ def main(desired, raw):
 
 if __name__ == '__main__':
     os.umask(0o077)
-    require(len(sys.argv) == 2, 'Expected the server commit SHA')
-    raw = sys.stdin.buffer.read(LIMIT + 1)
+    require(len(sys.argv) == 2, 'Expected the server commit SHA or --restart')
+    restart = sys.argv[1] == '--restart'
+    raw = b'' if restart else sys.stdin.buffer.read(LIMIT + 1)
     with LOCK.open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        sys.stdout = Output(sys.stdout, (ROOT / 'deploy.log').open('a'))
+        print(json.dumps({'deploy': sys.argv[1], 'started_at': time.time()}), flush=True)
         try:
-            main(sys.argv[1], raw)
+            restart_live(json.loads(CONFIG.read_text())) if restart else main(sys.argv[1], raw)
         except RestartCancelled:
             sys.exit('Update cancelled by Discord; running server unchanged')

@@ -86,17 +86,25 @@ pub(super) fn pickup(
     future: Option<u16>,
     market: Option<&pursuits::market::Market>,
 ) -> Result<Option<Action>> {
-    let mut best = None;
-    for (slot, kind) in bag.contents.iter().enumerate().filter(|(_, k)| **k >= 0) {
-        let value = priority(v, content, *kind, false, future)?.max(
-            if market.is_some_and(|m| m.gathers(content, *kind)) {
+    let score = |kind, held| -> Result<i32> {
+        let value = priority(v, content, kind, held, future)?;
+        // Market stock doesn't gain value just by moving from the backpack to a bag.
+        Ok(
+            if kind >= 0 && value < 80 && market.is_some_and(|m| m.gathers(content, kind)) {
                 80
             } else {
-                0
+                value
             },
-        );
+        )
+    };
+    let mut best = None;
+    for (slot, kind) in bag.contents.iter().enumerate().filter(|(_, k)| **k >= 0) {
+        let value = score(*kind, false)?;
         // Owner, 2012: a poor player takes nearly anything; a rich one only what it needs or the best bags.
-        if value == 0 || value < 60 && market.is_some_and(|m| m.beneath(v, content, *kind)) {
+        if value == 0
+            || value < 60 && market.is_some_and(|m| m.beneath(v, content, *kind))
+            || junk(v, content, *kind, future)?
+        {
             continue;
         }
         for to in 4..v.character.items.len() {
@@ -106,7 +114,7 @@ pub(super) fn pickup(
             {
                 continue;
             }
-            let held = priority(v, content, v.character.items[to], true, future)?;
+            let held = score(v.character.items[to], true)?;
             if value > held && best.as_ref().is_none_or(|(gain, _)| value - held > *gain) {
                 best = Some((
                     value - held,
@@ -161,11 +169,12 @@ pub(super) fn can_fight(
         .values()
         .map(|p| p.max)
         .fold(0, i32::max);
-    let shared_ready = events::shared(&v.map.name) && events::equipped(v, content);
+    let shared_ready = events::shared(v.map.template.as_deref()) && events::equipped(v, content);
     damage - v.character.stats[3]
         <= (v.character.stats[0] as f32 * if shared_ready { 0.65 } else { 0.4 }) as i32
-        && (enemy.max_hp <= v.character.stats[0] * 50 || shared_ready)
-        && (!events::shared(&v.map.name)
+        // Realm events are crowd fights nobody solos; refusing them left bots shooting only minions.
+        && (enemy.max_hp <= v.character.stats[0] * 50 || shared_ready || definition.encounter)
+        && (!events::shared(v.map.template.as_deref())
             || !matches!(
                 enemy.kind,
                 crate::dungeon::lab::HEXXER
@@ -174,13 +183,41 @@ pub(super) fn can_fight(
             ))
 }
 
-pub(super) fn stash(v: &PlayerView, content: &Content) -> Result<bool> {
+pub(super) fn stash(v: &PlayerView, content: &Content, future: Option<u16>) -> Result<bool> {
     for kind in v.character.items.iter().skip(4).filter(|k| **k >= 0) {
-        if spare(content, *kind)? {
+        if spare(content, *kind)? && !junk(v, content, *kind, future)? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Gear nobody would pay a whole potion for and neither this nor the next character uses.
+/// Live: 59 of 70 banking trips came back full; unsellable gear filled the Vault.
+pub(super) fn junk(
+    v: &PlayerView,
+    content: &Content,
+    kind: i32,
+    future: Option<u16>,
+) -> Result<bool> {
+    Ok(potion_index(content, kind)?.is_none()
+        && spare(content, kind)?
+        && content.item_values.quote_range(kind).is_err()
+        && priority(v, content, kind, true, future)? < 60)
+}
+
+/// Owner, 2012: unwanted gear was left in Nexus bags for whoever wanted it.
+pub(super) fn discard(
+    v: &PlayerView,
+    content: &Content,
+    future: Option<u16>,
+) -> Result<Option<Action>> {
+    for (slot, kind) in v.character.items.iter().enumerate().skip(4) {
+        if *kind >= 0 && junk(v, content, *kind, future)? {
+            return Ok(Some(Action::Drop { slot: own(v, slot) }));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn bank(
@@ -219,6 +256,24 @@ pub(super) fn bank(
             break;
         }
     }
+    let empty = (4..v.character.items.len()).find(|i| v.character.items[*i] < 0);
+    for (slot, kind) in chest.contents.iter().enumerate() {
+        if transfer.is_none()
+            && let Some(to) = empty
+            && *kind >= 0
+            && junk(v, content, *kind, future)?
+        {
+            transfer = Some(Action::Swap {
+                from: Slot {
+                    object: chest.id,
+                    slot,
+                    kind: *kind,
+                },
+                to: own(v, to),
+            });
+            reason = "withdraw_junk_for_nexus";
+        }
+    }
     if transfer.is_none() {
         for (from, kind) in v
             .character
@@ -229,7 +284,11 @@ pub(super) fn bank(
             .filter(|(_, k)| **k >= 0)
         {
             let value = priority(v, content, *kind, true, future)?;
-            if value >= 100 || exclude == Some(*kind) || !spare(content, *kind)? {
+            if value >= 100
+                || exclude == Some(*kind)
+                || !spare(content, *kind)?
+                || junk(v, content, *kind, future)?
+            {
                 continue;
             }
             let to = chest.contents.iter().position(|k| *k == -1);
@@ -329,6 +388,17 @@ pub(super) fn priority(
     if item.unsupported_equipment || (!held && v.character.items.contains(&kind)) {
         return Ok(0);
     }
+    // Just under the Vault-withdrawal threshold (100), so a stored keepsake stays stored.
+    if holiday::prize(content, kind) {
+        // One effusion or firecracker in reserve; four would crowd out the potions a bot lives on.
+        let stocked = !held
+            && item.consumable
+            && v.character
+                .items
+                .iter()
+                .any(|k| holiday::prize(content, *k) && content.objects[&(*k as u16)].consumable);
+        return Ok(if stocked { 0 } else { 99 });
+    }
     if let Some(slot) = content
         .get(v.character.class)?
         .slots
@@ -395,6 +465,7 @@ pub(super) fn quality(v: &PlayerView, content: &Content, kind: i32) -> Result<f3
     Ok(damage + bonuses + item.heal as f32 * 0.1)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn clear_cover(
     v: &PlayerView,
     content: &Content,
@@ -402,41 +473,49 @@ pub(super) fn clear_cover(
     destination: Pos,
     range: f32,
     passes_cover: bool,
+    previous: &Goal,
+    abandoned: &BTreeMap<i32, u64>,
+    only: Option<TilePoint>,
 ) -> Option<Decision> {
     if v.character.conditions & crate::content::STUNNED != 0 {
         return None;
     }
-    let (wall, movement) = v
+    let (wall, movement, _) = v
         .objects
         .iter()
         .filter(|o| {
             o.blocks
                 && o.hp > 0
                 && content.objects[&o.kind].destructible
-                && sight(v, grid, o.position, passes_cover, Some(o.id))
+                && vulnerable(o)
+                && !abandoned.contains_key(&o.id)
+                && only.is_none_or(|p| tile(o.position) == p)
         })
         .filter_map(|wall| {
-            // Fully discovered rooms have no walkable frontier until their tunnel cover is broken.
-            let movement = if v.position.distance(wall.position) < range {
+            let kept = *previous == Goal::Break(wall.id);
+            let clear = sight(v, grid, wall.position, passes_cover, Some(wall.id));
+            let movement = if clear && v.position.distance(wall.position) < range {
                 None
-            } else {
+            } else if clear || kept {
                 let (x, y) = tile(wall.position);
-                Some(
-                    [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]
-                        .into_iter()
-                        .filter_map(|point| grid.next(v.position, center(point)))
-                        .min_by(|a, b| {
-                            a.distance(wall.position)
-                                .total_cmp(&b.distance(wall.position))
-                        })?,
-                )
+                let mut spots = [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)].map(center);
+                // Rank firing positions, not first steps that can lead around to the far side of the wall.
+                spots.sort_by(|a, b| a.distance(v.position).total_cmp(&b.distance(v.position)));
+                Some(spots.into_iter().find_map(|p| grid.next(v.position, p))?)
+            } else {
+                return None;
             };
-            Some((wall, movement))
+            Some((wall, movement, kept))
         })
-        .min_by(|(a, _), (b, _)| {
-            a.position
-                .distance(destination)
-                .total_cmp(&b.position.distance(destination))
+        .min_by(|(a, a_step, a_kept), (b, b_step, b_kept)| {
+            // A wall that can be shot now beats a kept one that needs a walk; otherwise stay on the kept wall.
+            (a_step.is_some(), !a_kept)
+                .cmp(&(b_step.is_some(), !b_kept))
+                .then_with(|| {
+                    a.position
+                        .distance(destination)
+                        .total_cmp(&b.position.distance(destination))
+                })
         })?;
     Some(Decision {
         goal: Goal::Break(wall.id),

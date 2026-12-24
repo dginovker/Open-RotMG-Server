@@ -8,7 +8,8 @@ pub(super) struct VisibleProjectile {
 }
 
 // Five seconds of Arachna's webs need ~1,900 units; include each queue entry as well as its snapshots.
-pub(super) const MAX_PENDING_SHOOT_UNITS: usize = 4096;
+pub(crate) const MAX_PENDING_SHOOT_UNITS: usize = 4096;
+pub(super) const REPORT_GRACE_MS: u64 = 5000;
 
 // Suspended native clients cannot acknowledge volleys while the shared game clock is paused.
 pub(super) fn expect_shoot_ack(
@@ -69,11 +70,17 @@ impl World {
             })
             .collect();
         let mut recipients = Vec::new();
-        for (id, p) in self
-            .players
-            .iter_mut()
-            .filter(|(_, p)| p.known.contains(&owner))
-        {
+        let reach = bullets.iter().map(|b| b.spec.reach()).fold(0., f32::max);
+        let start = bullets[0].start;
+        for (id, p) in self.players.iter_mut().filter(|(_, p)| {
+            p.known.contains(&owner)
+                // behavior.cc BroadcastIfVisible also sent to far quest viewers; this reach-conservative bound drops only volleys that never enter their view.
+                && p.pos.distance(start) < PLAYER_VIEW_RADIUS + reach
+                && self
+                    .entities
+                    .get(&owner)
+                    .is_some_and(|e| e.accessible(p.character.account))
+        }) {
             if expect_shoot_ack(p, bullets.clone(), &self.clock) {
                 send(p, 19, body.clone());
                 if p.controller == Controller::Human {
@@ -112,7 +119,7 @@ impl World {
             if time < 0 {
                 p.visible_projectiles.remove(&key);
             } else {
-                let expires = self.now + bullet.spec.lifetime as u64 + 5000;
+                let expires = self.now + bullet.spec.lifetime as u64 + REPORT_GRACE_MS;
                 p.visible_projectiles.insert(
                     key,
                     VisibleProjectile {
@@ -195,6 +202,65 @@ impl World {
         Ok(())
     }
 
+    pub(super) fn observe_overlap(&mut self, id: i32, b: &Bullet) -> Result<()> {
+        let flags = self.players[&id].conditions(self.now);
+        let damage =
+            crate::condition::damage(b.damage, self.defense(id)?, flags, b.spec.armor_piercing);
+        let now = self.now;
+        let p = self.players.get_mut(&id).unwrap();
+        while p.overlaps.front().is_some_and(|(at, _)| at + 3000 < now) {
+            p.overlaps.pop_front();
+        }
+        let key = (b.owner, b.id, b.born);
+        if damage == 0
+            || p.overlaps
+                .iter()
+                .any(|(_, o)| (o.owner, o.id, o.born) == key)
+        {
+            return Ok(());
+        }
+        p.overlaps.push_back((now, b.clone()));
+        p.audit_fact(id, &self.name, now, "overlap", || {
+            serde_json::json!({"owner":b.owner,"bullet":b.id,"born_ms":b.born,"source_kind":b.source_kind,"damage":damage})
+        });
+        Ok(())
+    }
+
+    /// Commits projectile overlaps the server observed but the client did not report.
+    pub fn apply_overlaps(&mut self, id: i32, hits: &[(i32, u8, u64)]) -> Result<usize> {
+        let mut applied = 0;
+        for &key in hits {
+            let p = self
+                .players
+                .get_mut(&id)
+                .context("overlap target missing")?;
+            if self.safe || !p.character.alive || p.paused || p.departing || p.death_pending {
+                break;
+            }
+            let Some(index) = p
+                .overlaps
+                .iter()
+                .position(|(_, b)| (b.owner, b.id, b.born) == key)
+            else {
+                continue;
+            };
+            let (_, shot) = p.overlaps.remove(index).unwrap();
+            if let Some(seen) = p
+                .visible_projectiles
+                .get_mut(&(key.0, key.1))
+                .filter(|v| v.bullet.born == key.2)
+            {
+                if seen.consumed {
+                    continue;
+                }
+                seen.consumed = true;
+            }
+            self.damage_player(id, &shot, true)?;
+            applied += 1;
+        }
+        Ok(applied)
+    }
+
     pub(super) fn expire_native_projectiles(&mut self) {
         let now = self.clock.now();
         for (id, p) in &mut self.players {
@@ -208,7 +274,7 @@ impl World {
                 if let Some(output) = &p.tx {
                     lose(&output.lost, "shoot_ack_timeout");
                 }
-                p.departing = true;
+                p.mark_departing(*id);
                 let (sent, bullets) = p.shoot_acks.front().expect("expired acknowledgement");
                 tracing::error!(
                     player = id,
@@ -237,6 +303,12 @@ impl World {
             == 0;
         let defense = self.defense(id)?;
         let damage = crate::condition::damage(b.damage, defense, flags, b.spec.armor_piercing);
+        #[cfg(test)]
+        {
+            let hit = self.hits_by_source.entry(b.source_kind).or_default();
+            hit.0 += 1;
+            hit.1 += damage;
+        }
         if affects {
             for (index, duration) in &b.spec.effects {
                 self.apply_condition(id, *index, *duration)?;
@@ -244,13 +316,28 @@ impl World {
         }
         let p = self.players.get_mut(&id).unwrap();
         let hp_before = p.character.hp;
-        let drained = damage.min(p.character.hp).max(0);
-        p.character.hp = (p.character.hp - damage).max(0);
+        let drained = p.take_damage(self.now, damage, 0);
+        if let Some(forecast_ms) = p.volley_margin_ms.load(Ordering::Relaxed).checked_sub(1)
+            && self.now - forecast_ms < 3000
+        {
+            tracing::info!(
+                player = id,
+                character = p.character.id,
+                world = %self.name,
+                world_ms = self.now,
+                forecast_ms,
+                source_kind = b.source_kind,
+                damage = drained,
+                hp = p.character.hp,
+                "autonomous projectile hit after volley margin forecast"
+            );
+        }
         if p.character.hp == 0 {
-            p.death_pending = true;
-            p.killer = self.content.objects[&b.source_kind].name.clone();
-            p.bot_goal = None;
-            p.bot_aim = None;
+            p.mark_dying(
+                id,
+                self.now,
+                self.content.objects[&b.source_kind].name.clone(),
+            );
         }
         if echo {
             let mut out = Writer::new();

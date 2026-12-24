@@ -94,6 +94,12 @@ pub struct PlayerView {
     pub time_ms: u64,
     #[serde(skip)]
     pub(crate) clock_at: Instant,
+    #[serde(skip)]
+    pub(crate) bot_damage_3s: i64,
+    #[serde(skip)]
+    pub(crate) volley_margin_ms: Arc<AtomicU64>,
+    #[serde(skip)]
+    pub(crate) recent_market_peers: Vec<i32>,
     pub elapsed_ms: u64,
     pub position: Pos,
     pub quest: Option<i32>,
@@ -110,6 +116,8 @@ pub struct PlayerView {
 #[derive(Serialize)]
 pub struct MapInfo {
     pub name: String,
+    #[serde(skip)]
+    pub template: Option<String>,
     pub width: i32,
     pub height: i32,
     pub allow_teleport: bool,
@@ -118,6 +126,10 @@ pub struct MapInfo {
     /// Where this map's Godlands are, for veterans who played it before; not drawn on the minimap.
     #[serde(skip)]
     pub godlands: Arc<Vec<Pos>>,
+    #[serde(skip)]
+    pub godland_route: Arc<Vec<Pos>>,
+    #[serde(skip)]
+    pub godland_tiles: Arc<BTreeSet<(i16, i16)>>,
 }
 #[derive(Serialize)]
 pub struct OwnCharacter {
@@ -135,6 +147,7 @@ pub struct OwnCharacter {
     pub pirate_caves: u64,
     pub snake_pits: u64,
     pub ability_ready_ms: u64,
+    pub pet_kind: Option<u16>,
 }
 #[derive(Serialize)]
 pub struct Lifecycle {
@@ -187,6 +200,8 @@ pub struct VisibleObject {
 /// A lobbed bomb's landing circle, shown to 2012 players by the throw effect before it lands.
 #[derive(Clone, Serialize)]
 pub struct VisibleThrow {
+    #[serde(skip)]
+    pub(crate) source_kind: u16,
     pub position: Pos,
     pub radius: f32,
     pub damage: i32,
@@ -194,6 +209,10 @@ pub struct VisibleThrow {
 }
 #[derive(Serialize)]
 pub struct VisibleProjectile {
+    #[serde(skip)]
+    pub(crate) source_kind: u16,
+    #[serde(skip)]
+    pub(crate) already_hit_player: bool,
     pub owner: i32,
     pub id: u8,
     pub start: Pos,
@@ -245,7 +264,7 @@ impl super::Handle {
     }
 }
 impl World {
-    pub(super) fn player_view(&self, scope: i32, id: i32, elapsed_ms: u64) -> Result<PlayerView> {
+    pub(crate) fn player_view(&self, scope: i32, id: i32, elapsed_ms: u64) -> Result<PlayerView> {
         let started = crate::performance::Measure::start();
         let w = self;
         let p = w.players.get(&id).context("view player missing")?;
@@ -337,6 +356,8 @@ impl World {
                         .is_some_and(|since| b.born > *since)
             })
             .map(|b| VisibleProjectile {
+                source_kind: b.source_kind,
+                already_hit_player: b.hit.contains(&id),
                 owner: b.owner,
                 id: b.id,
                 start: b.start,
@@ -352,18 +373,23 @@ impl World {
             })
             .collect();
         let throws = w
-            .grenades
+            .xml
+            .blasts
             .iter()
-            .filter(|g| g.position.distance(p.pos) < 20.)
+            .filter(|g| g.pos.distance(p.pos) < 20.)
             .map(|g| VisibleThrow {
-                position: g.position,
+                source_kind: g.kind,
+                position: g.pos,
                 radius: g.radius,
                 damage: g.damage,
-                lands_ms: g.deadline,
+                lands_ms: g.at,
             })
             .collect();
         let view = PlayerView {
-            inputs: p.inputs.clone().filter(|_| p.active() && !p.pending),
+            inputs: p
+                .inputs
+                .clone()
+                .filter(|_| p.active() && p.live_actions_unlocked()),
             session: Session {
                 world: scope,
                 player: id,
@@ -373,16 +399,39 @@ impl World {
             tick: w.tick,
             time_ms: w.now,
             clock_at: w.clock.now(),
+            bot_damage_3s: if p.controller == Controller::Autonomous {
+                p.damage_in_window(w.now, 3000)
+            } else {
+                0
+            },
+            volley_margin_ms: p.volley_margin_ms.clone(),
+            recent_market_peers: w
+                .recent_market_pairs
+                .iter()
+                .filter(|(_, until)| **until > w.now)
+                .filter_map(|([a, b], _)| {
+                    if *a == p.character.account {
+                        Some(*b)
+                    } else if *b == p.character.account {
+                        Some(*a)
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
             elapsed_ms,
             position: p.pos,
             quest: p.quest.filter(|quest| p.known.contains(quest)),
             map: MapInfo {
                 name: w.name.clone(),
+                template: w.template_id().map(str::to_owned),
                 width: w.map.width,
                 height: w.map.height,
                 allow_teleport: w.allow_teleport(),
                 layout: w.realm_layout.clone(),
                 godlands: w.godlands.clone(),
+                godland_route: w.godland_route.clone(),
+                godland_tiles: w.godland_tiles.clone(),
             },
             character: OwnCharacter {
                 conditions: p.conditions(w.now) | if p.paused { 1 << 20 } else { 0 },
@@ -402,12 +451,13 @@ impl World {
                     .now
                     .checked_add(p.ability_ready_ms.saturating_sub(w.ability_clock_ms()?))
                     .context("ability view cooldown overflow")?,
+                pet_kind: p.character.pet_kind,
             },
             lifecycle: Lifecycle {
                 alive: p.character.alive,
                 death_pending: p.death_pending,
                 departing: p.departing,
-                busy: p.pending,
+                busy: !p.live_actions_unlocked(),
                 quarantined: p.persistence_failure.is_some(),
                 output: match &p.tx {
                     None => OutputState::Detached,
@@ -498,9 +548,29 @@ mod tests {
         assert!(seen(&world).is_empty());
     }
 
+    #[test]
+    fn bot_minimap_stops_offering_a_dead_peer() {
+        let (mut world, observer) = super::super::movement_tests::fixture(0x18, false);
+        let mut character = world.players[&observer].character.clone();
+        character.id += 1;
+        character.account += 1;
+        let target = world.enter(character, None).unwrap();
+        world.updates(observer, true).unwrap();
+        let sees_target = |w: &World| {
+            w.player_view(1, observer, 0)
+                .unwrap()
+                .player_markers
+                .iter()
+                .any(|p| p.id == target)
+        };
+        assert!(sees_target(&world));
+        world.players.get_mut(&target).unwrap().character.hp = 0;
+        assert!(!sees_target(&world));
+    }
+
     #[tokio::test]
     async fn local_support_public_conditions_and_actual_ability_benefits() {
-        let content = Arc::new(Content::load(std::path::Path::new("data")).unwrap());
+        let content = Arc::new(crate::world::test_content());
         let map =
             Arc::new(Map::load(std::path::Path::new("data/tutorial.wmap"), &content).unwrap());
         let store = crate::store::Store::open(std::path::Path::new(":memory:"), &content).unwrap();

@@ -1,6 +1,7 @@
 mod account_save;
 mod audit;
 mod backup;
+mod behavior;
 mod bots;
 mod clock;
 mod condition;
@@ -93,11 +94,11 @@ async fn serve(args: Vec<String>, thinking: tokio::runtime::Handle) -> Result<()
         linux_bot_thread_priority = cfg!(target_os = "linux"),
         "runtime platform capabilities"
     );
-    let dialogue = bots::dialogue::Service::configured(config.bot_llm)?;
     let client = config.client;
     let state = config.state;
     tracing::info!(address=%config.bind, state=%state.display(), client=%client.display(), data=%config.data.display(), "local environment selected");
     std::fs::create_dir_all(&state)?;
+    let dialogue = bots::dialogue::Service::configured(config.bot_llm, &state)?;
     if config.desktop {
         STATE_LOCK
             .set(state_lock::StateLock::acquire(&state)?)
@@ -136,10 +137,15 @@ async fn serve(args: Vec<String>, thinking: tokio::runtime::Handle) -> Result<()
         client.join("client.swf").display()
     );
     let mut content = content::Content::load(&config.data)?;
+    let game_data = content::game::GameData::load(&config.data, &content)?;
+    for definition in game_data.definitions.values() {
+        behavior::validate(definition)?;
+    }
+    tracing::info!(fingerprint=%game_data.fingerprint, definitions=game_data.definitions.len(), reachable=game_data.reachable.len(), worlds=game_data.worlds.len(), "XML game data compiled and linked before store startup");
+    content.game = Some(Arc::new(game_data));
+    world::World::xml_validate_content(&content)?;
     if let Some(path) = std::env::var_os("OPENROTMG_REVIEWED_ACCOUNTS") {
-        let path = std::path::Path::new(&path);
-        content.reviewed_accounts = content::reviews::load(path)?;
-        tracing::info!(path=%path.display(), decisions=content.reviewed_accounts.len(), "server reviewed account decisions loaded");
+        content::reviews::watch(path.into(), content.reviewed_accounts.clone())?;
     }
     let content = Arc::new(content);
     if let Some(backup) = &config.pre_migration_backup {
@@ -183,14 +189,12 @@ async fn serve(args: Vec<String>, thinking: tokio::runtime::Handle) -> Result<()
     )?;
     let directory = match &testing {
         Some(_) => world::Directory::prepared(
-            &config.data,
             content.clone(),
             config.max_players,
             config.realm_seed,
             config.realm_count,
         )?,
         None => world::Directory::with_seed(
-            &config.data,
             content.clone(),
             config.max_players,
             config.realm_seed,
@@ -236,12 +240,14 @@ async fn serve(args: Vec<String>, thinking: tokio::runtime::Handle) -> Result<()
         browser_links: Arc::new(server::browser_link::Service::from_env(&config.origin)?),
         email: server::email::Service::configured()?,
         origin: config.origin,
+        native: config.native,
         bot_view_origin: config.bot_view_origin,
         sfx: config.data.join("sfx"),
         max_players: config.max_players,
         behind_proxy: config.behind_proxy,
         shore_bots: config.shore_bots,
         bot_population: config.bot_population,
+        bot_veterans: config.bot_veterans,
         bot_session_seconds: config.bot_session_seconds,
         dialogue,
         society: Arc::default(),
@@ -250,6 +256,7 @@ async fn serve(args: Vec<String>, thinking: tokio::runtime::Handle) -> Result<()
         picture_reads: Arc::default(),
         connections: Arc::new(tokio::sync::Semaphore::new(config.max_players * 2)),
         control,
+        moderation: server::moderation::Moderation::configured()?,
         discord_link_token: match std::env::var("DISCORD_LINK_TOKEN_FILE") {
             Ok(path) => {
                 let token = std::fs::read_to_string(path)?;

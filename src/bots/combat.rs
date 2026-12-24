@@ -5,12 +5,14 @@ use crate::world::view::{VisibleObject, VisibleProjectile};
 pub(super) struct Perception {
     step: f32,
     directions: usize,
+    pub construct: Option<i32>,
 }
 impl Perception {
     pub(super) fn of(cognition: &pursuits::Cognition) -> Self {
         Self {
             step: cognition.velocity_step,
             directions: cognition.directions,
+            construct: None,
         }
     }
     pub(super) fn velocity(&self, v: Pos) -> Pos {
@@ -21,6 +23,10 @@ impl Perception {
     }
 }
 pub(super) fn predicted(b: &VisibleProjectile, seconds: f32) -> Option<Pos> {
+    // Stationary shots (e.g. Ghost Ship Anchor) hide their age; treat them as present for the whole horizon.
+    if b.speed == 0. {
+        return Some(b.position);
+    }
     let direction = Pos {
         x: b.angle.cos(),
         y: b.angle.sin(),
@@ -70,6 +76,10 @@ pub(super) fn speed(v: &PlayerView) -> f32 {
     speed * ground
 }
 
+pub(super) fn held_distance(v: &PlayerView, reaction: u64) -> f32 {
+    (speed(v) * reaction as f32 * 0.05).max(0.5)
+}
+
 pub(super) fn clearance(v: &PlayerView, destination: Pos) -> f32 {
     let speed = speed(v);
     let distance = v.position.distance(destination);
@@ -98,25 +108,88 @@ pub(super) fn clearance(v: &PlayerView, destination: Pos) -> f32 {
 fn cost(v: &PlayerView, raw: i32, piercing: bool) -> i32 {
     crate::condition::damage(raw, v.character.stats[3], v.character.conditions, piercing)
 }
-/// Damage from visible bullets and bombs that reach this spot within half a second if the player stands still.
-pub(super) fn incoming(v: &PlayerView) -> i32 {
-    let bullets = v
-        .projectiles
+fn forecast_projectiles(v: &PlayerView) -> impl Iterator<Item = (u16, i32)> {
+    v.projectiles
         .iter()
-        .filter(|b| hostile(v, b.owner))
+        // MultiHit shots stay visible for other targets after damaging this one.
+        .filter(|b| !b.already_hit_player && hostile(v, b.owner))
         .filter(|b| {
-            (0..=10).any(|step| {
-                predicted(b, step as f32 * 0.05).is_some_and(|p| p.distance(v.position) < 0.6)
+            (0..=20).any(|step| {
+                // The server checks a square, including its corners, not a centered radius.
+                predicted(b, step as f32 * 0.025).is_some_and(|p| {
+                    (p.x - v.position.x).abs() <= 0.55 && (p.y - v.position.y).abs() <= 0.55
+                })
             })
         })
-        .map(|b| cost(v, b.damage, b.armor_piercing));
-    let bombs = v
-        .throws
+        .map(|b| (b.source_kind, cost(v, b.damage, b.armor_piercing)))
+}
+
+fn forecast_bombs(v: &PlayerView) -> impl Iterator<Item = (u16, i32)> {
+    v.throws
         .iter()
         .filter(|t| t.lands_ms <= v.time_ms + 500 && bombed(t, v.position))
-        .map(|t| cost(v, t.damage, false));
-    bullets.chain(bombs).sum()
+        .map(|t| (t.source_kind, cost(v, t.damage, false)))
 }
+
+/// Damage from visible bullets and bombs that reach this spot within half a second if the player stands still.
+pub(super) fn incoming(v: &PlayerView) -> i32 {
+    forecast_projectiles(v)
+        .chain(forecast_bombs(v))
+        .map(|(_, damage)| damage)
+        .sum()
+}
+
+pub(super) fn forecast_threats<'a>(
+    v: &PlayerView,
+    content: &'a Content,
+) -> Vec<(&'a str, usize, i32)> {
+    let mut totals = BTreeMap::<_, (usize, i32)>::new();
+    for (kind, damage) in forecast_projectiles(v) {
+        let total = totals.entry(kind).or_default();
+        total.0 += 1;
+        total.1 += damage;
+    }
+    for (kind, damage) in forecast_bombs(v) {
+        totals.entry(kind).or_default().1 += damage;
+    }
+    let mut ranked: Vec<_> = totals.into_iter().collect();
+    ranked.sort_by_key(|&(kind, (_, damage))| (std::cmp::Reverse(damage), kind));
+    ranked
+        .into_iter()
+        .take(3)
+        .map(|(kind, (shots, damage))| (content.objects[&kind].name.as_str(), shots, damage))
+        .collect()
+}
+pub(super) fn health_potion(v: &PlayerView, c: &Content) -> Option<(usize, i32)> {
+    if v.character.conditions & crate::condition::bit(crate::condition::SICK) != 0 {
+        return None;
+    }
+    v.character
+        .items
+        .iter()
+        .enumerate()
+        .skip(4)
+        .filter(|(_, kind)| **kind >= 0)
+        .find_map(|(slot, kind)| {
+            let item = &c.objects[&(*kind as u16)];
+            (item.activate == "Heal").then_some((slot, item.heal))
+        })
+}
+
+pub(super) fn selected_heal(v: &PlayerView, c: &Content, action: Option<&Action>) -> i32 {
+    if let Some(Action::Use { slot, .. }) = action
+        && v.character.conditions & crate::condition::bit(crate::condition::SICK) == 0
+        && let Ok(kind) = u16::try_from(v.character.items[*slot])
+        && matches!(c.objects[&kind].activate.as_str(), "Heal" | "HealNova")
+    {
+        c.objects[&kind]
+            .heal
+            .min(v.character.stats[0] - v.character.hp)
+    } else {
+        0
+    }
+}
+
 /// Inside a pending bomb's landing circle, with half a tile for the player's own size.
 pub(super) fn bombed(t: &crate::world::view::VisibleThrow, p: Pos) -> bool {
     t.position.distance(p) < t.radius + 0.5
@@ -207,7 +280,7 @@ pub(super) fn attack(
         x: v.position.x + estimate.x,
         y: v.position.y + estimate.y,
     };
-    tracing::info!(player=v.session.player,target=enemy.id,velocity=?velocity,estimate=?estimate,aim=angle(v.position,point),"autonomous execution aim estimate");
+    tracing::debug!(player=v.session.player,target=enemy.id,velocity=?velocity,estimate=?estimate,aim=angle(v.position,point),"autonomous execution aim estimate");
     let range = projectile.speed * projectile.lifetime / 10000.;
     if v.character.conditions & crate::content::STUNNED == 0
         && v.position.distance(point) < range
@@ -217,6 +290,13 @@ pub(super) fn attack(
     }
     if decision.item.is_none() {
         decision.item = ability(v, content, grid, enemy)?;
+        if perception.construct == Some(enemy.id)
+            && matches!(v.character.class, 0x31d | 0x31f | 0x323)
+            && decision.item.is_none()
+            && let Some(item) = ready_ability(v, content)?
+        {
+            support_construct(v, enemy, item, decision);
+        }
     }
     Ok(())
 }
@@ -274,6 +354,119 @@ fn berserk_ally(v: &PlayerView, content: &Content, grid: &Grid, range: f32) -> R
     Ok(false)
 }
 
+const ROCK: u16 = 0x905;
+const WOOD: u16 = 0x906;
+const STEEL: u16 = 0x907;
+
+pub(super) fn construct_focus<'a>(enemies: &[&'a VisibleObject]) -> Option<&'a VisibleObject> {
+    // Each heals the next to full every second. Steel explodes below 20%, leaving Rock without its healer.
+    enemies
+        .iter()
+        .copied()
+        .filter(|e| matches!(e.kind, ROCK | WOOD | STEEL) && progression::vulnerable(e))
+        .min_by_key(|e| (e.kind != STEEL, e.kind, e.id))
+}
+
+fn support_construct(
+    v: &PlayerView,
+    target: &VisibleObject,
+    item: &crate::content::Object,
+    decision: &mut Decision,
+) {
+    use crate::condition::*;
+    use crate::content::Ability;
+    let distance = v.position.distance(target.position);
+    for activation in &item.abilities {
+        match activation {
+            Ability::Condition {
+                effect: buff @ (BERSERK | DAMAGING),
+                range: Some(range),
+                ..
+            } if distance < 9. && v.character.conditions & bit(*buff) == 0 => {
+                let mut allies = v.objects.iter().filter(|ally| {
+                    ally.account.is_some()
+                        && ally.hp > 0
+                        && ally.position.distance(v.position) <= *range
+                        && ally.position.distance(target.position) < 8.
+                });
+                if allies.nth(1).is_some() {
+                    decision.item = Some(Action::Use {
+                        slot: 1,
+                        x: v.position.x,
+                        y: v.position.y,
+                    });
+                }
+            }
+            Ability::Stasis { .. }
+                if distance <= 8.5 && v.character.hp * 10 >= v.character.stats[0] * 6 =>
+            {
+                let healer = match target.kind {
+                    STEEL => WOOD,
+                    ROCK => STEEL,
+                    WOOD => ROCK,
+                    _ => unreachable!(),
+                };
+                let Some(other) = v
+                    .objects
+                    .iter()
+                    .filter(|o| {
+                        o.kind == healer
+                            && o.hp > 0
+                            && o.position.distance(v.position) <= 10.
+                            && o.condition_mask
+                                .is_some_and(|mask| mask & (bit(STASIS) | bit(STASIS_IMMUNE)) == 0)
+                    })
+                    .min_by(|a, b| {
+                        a.position
+                            .distance(target.position)
+                            .total_cmp(&b.position.distance(target.position))
+                    })
+                else {
+                    return;
+                };
+                let p = other.position;
+                let t = target.position;
+                let gap = p.distance(t);
+                if gap < 1.25 {
+                    return;
+                }
+                // The orb lands at the current cursor, not the aim request. Keep its three-tile blast off our target.
+                if let Some(cursor) = v.inputs.as_ref().and_then(|i| i.cursor)
+                    && cursor.distance(p) < 2.95
+                    && cursor.distance(t) > 3.05
+                {
+                    decision.item = Some(Action::Use {
+                        slot: 1,
+                        x: cursor.x,
+                        y: cursor.y,
+                    });
+                } else {
+                    decision.aim = Some(Pos {
+                        x: p.x + 2. * (p.x - t.x) / gap,
+                        y: p.y + 2. * (p.y - t.y) / gap,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn ready_ability<'a>(
+    v: &PlayerView,
+    content: &'a Content,
+) -> Result<Option<&'a crate::content::Object>> {
+    use crate::condition::*;
+    let Ok(kind) = u16::try_from(v.character.items[1]) else {
+        return Ok(None);
+    };
+    let item = content.get(kind)?;
+    Ok((v.time_ms >= v.character.ability_ready_ms
+        && v.character.mp >= item.mana_cost
+        && v.character.conditions & bit(QUIET) == 0)
+        .then_some(item))
+}
+
 /// Uses the equipped class ability against or away from `enemy`; healing tomes belong to `social`.
 pub(super) fn ability(
     v: &PlayerView,
@@ -283,16 +476,11 @@ pub(super) fn ability(
 ) -> Result<Option<Action>> {
     use crate::condition::*;
     use crate::content::Ability;
-    let Ok(kind) = u16::try_from(v.character.items[1]) else {
+    let Some(item) = ready_ability(v, content)? else {
         return Ok(None);
     };
-    let item = content.get(kind)?;
     let distance = v.position.distance(enemy.position);
-    if v.time_ms < v.character.ability_ready_ms
-        || v.character.mp < item.mana_cost
-        || v.character.conditions & bit(QUIET) != 0
-        || distance > 14.
-    {
+    if distance > 14. {
         return Ok(None);
     }
     let weapon = content.get(v.character.items[0] as u16)?.projectiles[&0].clone();
@@ -310,7 +498,7 @@ pub(super) fn ability(
             && enemy.hp > weapon.max * 2
             && distance <= reach
             && shot_clear(v, grid, enemy.position, passes_cover)
-            && (v.map.name != "Snake Pit"
+            && (v.map.template.as_deref() != Some("snake-pit")
                 || v.quest == Some(enemy.id)
                 || v.character.mp - item.mana_cost >= item.mana_cost)
     };
@@ -401,7 +589,12 @@ pub(super) struct Steering {
     pub heading: f32,
     pub distance: f32,
     pub clearance: f32,
+    /// The middle of the train this player fights in.
+    pub cohesion: Option<Pos>,
 }
+
+/// Beyond the 15-tile pressed radius, so a recovering player stops backing off and can resume its plan.
+pub(super) const OUT_OF_REACH: f32 = 16.;
 
 pub(super) fn movement(
     v: &PlayerView,
@@ -415,6 +608,17 @@ pub(super) fn movement(
     if v.character.conditions & crate::content::PARALYZED != 0 {
         return None;
     }
+    // Never discount a mixed volley or weaken recovery to stay inside the heal window.
+    let press = !retreat
+        && perception.construct.is_some()
+        && v.character.hp * 10 > v.character.stats[0] * 7
+        && v.throws.is_empty()
+        && enemies
+            .iter()
+            .all(|e| matches!(e.kind, ROCK | WOOD | STEEL))
+        && v.projectiles
+            .iter()
+            .all(|b| matches!(b.source_kind, ROCK | WOOD | STEEL) || !hostile(v, b.owner));
     let mut best = None;
     let distance = steering.map_or(1.25, |s| s.distance);
     for index in 0..perception.directions + usize::from(steering.is_some()) {
@@ -433,7 +637,7 @@ pub(super) fn movement(
             continue;
         }
         let safety = clearance(v, point);
-        if steering.is_some_and(|s| safety < s.clearance) {
+        if !press && steering.is_some_and(|s| safety < s.clearance) {
             continue;
         }
         // Live: Medusa bombs killed 17 level 20s a day; their landing circle is shown before impact.
@@ -442,20 +646,33 @@ pub(super) fn movement(
             .iter()
             .map(|t| (t.radius + 0.5 - t.position.distance(point)).max(0.) * -20.)
             .sum();
-        let separation = enemies
-            .iter()
-            .map(|e| point.distance(e.position))
-            .fold(20., f32::min);
+        let mut separation = 20_f32;
+        let mut crowding = 0.;
+        for enemy in enemies {
+            let distance = point.distance(enemy.position);
+            separation = separation.min(distance);
+            crowding += (5. - distance).max(0.);
+        }
+        // Keep one opponent in weapon reach without stepping into overlapping close-range fans.
+        crowding -= (5. - separation).max(0.);
         let spacing = if retreat {
-            separation.min(12.) * 3.
+            separation.min(OUT_OF_REACH) * 3.
         } else {
             target.map_or(0., |(p, range)| {
-                -(point.distance(p) - range * 0.8).abs() * 3.
+                -(point.distance(p) - range * 0.9).abs() * 3.
             })
         };
         // Retain safe steering, not physical inertia; urgent avoidance stays first: https://www.red3d.com/cwr/steer/gdc99/
         let continuity = steering.map_or(0., |s| (direction - s.heading).cos() * 3.);
-        let score = safety.min(4.) * 12. + separation.min(2.) * 5. + spacing + continuity + bombs;
+        // Circling a god on its own side of the fight spread one train over 20 tiles.
+        let straying = steering
+            .and_then(|s| s.cohesion)
+            .map_or(0., |c| (point.distance(c) - 4.).max(0.) * 3.);
+        let caution = if press { 0.25 } else { 1. };
+        let score =
+            safety.min(4.) * 12. * caution + separation.min(2.) * 5. + spacing + continuity + bombs
+                - crowding * 5. * caution
+                - straying;
         if best.is_none_or(|(prior, _)| score > prior) {
             best = Some((score, point));
         }
@@ -482,6 +699,37 @@ mod tests {
             speed(&v),
             (4. + 5.6 * v.character.stats[4] as f32 / 75.) * scanned.ground_speed
         );
+    }
+
+    #[test]
+    fn movement_keeps_one_enemy_in_range_without_stepping_into_a_second() {
+        let (_, mut v) = quest_tests::fixture();
+        v.objects[0].position = Pos { x: 14.5, y: 10.5 };
+        let mut second = quest_tests::fixture().1.objects.remove(0);
+        second.position = Pos { x: 11.5, y: 14.75 };
+        v.objects.push(second);
+        let enemies: Vec<_> = v.objects.iter().collect();
+        let primary = v.objects[0].position;
+        let perception = Perception {
+            step: 0.5,
+            directions: 8,
+            construct: None,
+        };
+        let step = movement(
+            &v,
+            &Grid::terrain(&v),
+            &enemies,
+            Some((primary, 4.5)),
+            false,
+            &perception,
+            None,
+        )
+        .unwrap();
+        assert!(
+            step.y < v.position.y && step.distance(primary) < 4.5,
+            "{step:?}"
+        );
+        assert!(step.distance(v.objects[1].position) > 5.);
     }
 
     #[test]

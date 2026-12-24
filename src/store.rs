@@ -12,11 +12,13 @@ pub(crate) mod local_accounts;
 pub(crate) use accounts::email as validate_email;
 pub(crate) mod browser_link;
 mod character_slots;
+mod discord_deaths;
 mod discord_gold;
 mod email;
 mod vaults;
 pub use vaults::{VAULT_CHESTS, VAULT_PRICE};
 mod consumables;
+pub(crate) mod world_events;
 
 pub(crate) use character_slots::SlotReplay;
 pub(crate) mod death_awards;
@@ -226,10 +228,6 @@ impl FameLifetime {
             self.version == 1,
             "unsupported fame lifetime version {}",
             self.version
-        );
-        ensure!(
-            self.projectile_hits <= self.shots,
-            "fame projectile hits exceed admitted shots"
         );
         ensure!(
             self.god_kills <= self.kills
@@ -511,14 +509,14 @@ pub struct Account {
     pub best_fame: BTreeMap<u16, i32>,
     pub characters: Vec<Character>,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Vault {
     pub account: i32,
     pub chest: i32,
     pub items: Vec<i32>,
     pub revision: i32,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct CollectedItem {
     pub item: u16,
     pub source: String,
@@ -590,6 +588,8 @@ enum Creation {
 }
 #[derive(Clone)]
 pub struct Store {
+    discord_deaths: std::sync::Arc<discord_deaths::Feed>,
+    world_operation: Option<world_events::Event>,
     #[cfg(test)]
     lifecycle_lost_reply: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
@@ -701,6 +701,42 @@ pub(super) fn check_required_state(db: &Connection, version: i32) -> Result<()> 
     }
     Ok(())
 }
+pub(super) fn write_progress_row(
+    db: &Connection,
+    ch: &Character,
+    assists: &[LevelAssist],
+) -> Result<()> {
+    let raw: String = db
+        .query_row(
+            "SELECT stats FROM characters WHERE id=?1 AND account=?2 AND alive=1 AND revision=?3",
+            params![ch.id, ch.account, ch.revision],
+            |r| r.get(0),
+        )
+        .with_context(|| {
+            format!(
+                "progress conflict: dead, missing or stale character {} at revision {}",
+                ch.id, ch.revision
+            )
+        })?;
+    let saved: Character = serde_json::from_str(&raw)?;
+    ensure!(
+        ch.alive
+            && ch.schema == saved.schema
+            && ch.class == saved.class
+            && ch.level >= saved.level
+            && ch.exp >= saved.exp
+            && ch.fame >= saved.fame
+            && ch.xp_boost.bonus_exp >= saved.xp_boost.bonus_exp,
+        "progress snapshot lost committed experience"
+    );
+    ch.lifetime.follows(&saved.lifetime)?;
+    db.execute(
+        "UPDATE characters SET stats=?3 WHERE id=?1 AND account=?2",
+        params![ch.id, ch.account, serde_json::to_string(ch)?],
+    )?;
+    death_awards::save_assists(db, ch, saved.level, assists)?;
+    Ok(())
+}
 impl Store {
     pub fn open(path: &Path, content: &Content) -> Result<Self> {
         let legacy_base = content
@@ -750,6 +786,8 @@ impl Store {
                     | 21
                     | 22
                     | 23
+                    | 24
+                    | 25
             ),
             "unsupported game database schema {version}"
         );
@@ -820,6 +858,7 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
         migration.execute_batch("CREATE TABLE IF NOT EXISTS trade_transactions(id TEXT PRIMARY KEY,owners TEXT NOT NULL,writes TEXT NOT NULL,revisions TEXT NOT NULL,delivery TEXT,market_key TEXT UNIQUE);
  CREATE TABLE IF NOT EXISTS bot_minds(account INTEGER PRIMARY KEY REFERENCES accounts(id),revision INTEGER NOT NULL CHECK(revision>0),mind TEXT NOT NULL CHECK(json_valid(mind)));")?;
         guilds::migrate(&migration, version)?;
+        guilds::migrate_names(&migration, version)?;
         gold::migrate(&migration, version, rewards_exist)?;
         if version < 19 {
             migration.execute_batch(&discord_gold::SCHEMA.replacen(
@@ -928,7 +967,8 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
         death_awards::validate_wallets(&migration)?;
         death_awards::validate_state(&migration, legacy_base)?;
         account_save::migrate(&migration, version)?;
-        migration.pragma_update(None, "user_version", 23)?;
+        world_events::migrate(&migration, version)?;
+        migration.pragma_update(None, "user_version", 25)?;
         migration.commit()?;
         if migrated > 0 {
             tracing::info!(
@@ -948,6 +988,8 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
                 }
             })?;
         Ok(Self {
+            discord_deaths: Default::default(),
+            world_operation: None,
             #[cfg(test)]
             lifecycle_lost_reply: Default::default(),
             #[cfg(test)]
@@ -961,7 +1003,14 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
             classes: std::sync::Arc::new(content.classes.clone()),
             content: std::sync::Arc::new(content.clone()),
             hashes: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
+            #[cfg(not(test))]
             dummy_hash: accounts::hash("unknown-account")?,
+            #[cfg(test)]
+            dummy_hash: {
+                static HASH: std::sync::LazyLock<String> =
+                    std::sync::LazyLock::new(|| accounts::hash("unknown-account").unwrap());
+                HASH.clone()
+            },
             dyes: std::sync::Arc::new(
                 content
                     .objects
@@ -971,6 +1020,11 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
                     .collect(),
             ),
         })
+    }
+    #[cfg(test)]
+    pub(crate) fn lifecycle_test_lose_reply(&self) {
+        self.lifecycle_lost_reply
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
     #[cfg(test)]
     pub(crate) fn lifecycle_test_pause_reply(&self) -> (oneshot::Receiver<()>, mpsc::Sender<()>) {
@@ -997,6 +1051,7 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
         f: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let (tx, rx) = oneshot::channel();
+        let operation = self.world_operation.clone();
         #[cfg(test)]
         let lost = self
             .lifecycle_lost_reply
@@ -1011,7 +1066,7 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
         jobs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.tx
             .send(Box::new(move |c| {
-                let result = f(c);
+                let result = world_events::run_operation(c, operation.as_ref(), f);
                 #[cfg(test)]
                 let current = current_reply.lock().unwrap().take();
                 #[cfg(test)]
@@ -1684,8 +1739,9 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
                 "invalid inventory revision"
             );
         }
+        let operation = self.world_operation.clone();
         self.call(move |c| {
-            let tx = c.transaction()?;
+            let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let raw_writes = serde_json::to_string(&writes)?;
             if let Some((id,delivery)) = &receipt {
                 let prior:Option<(String,String,Option<String>)>=tx.query_row("SELECT writes,revisions,delivery FROM trade_transactions WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
@@ -1710,6 +1766,7 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
                 let market_key=delivery.as_ref().map(|d|format!("{:x}:{}",d.terms.version,d.ordinal));
                 tx.execute("INSERT INTO trade_transactions(id,owners,writes,revisions,delivery,market_key) VALUES(?1,?2,?3,?4,?5,?6)",params![id,owners,raw_writes,serde_json::to_string(&revisions)?,delivery.as_ref().map(serde_json::to_string).transpose()?,market_key])?;
             }
+            world_events::finish_operation(&tx, operation.as_ref(), &serde_json::json!({"revision":revisions[0]}))?;
             tx.commit()?;
             if rewarded {
                 tracing::info!(account=collector, amount=gold::AMOUNT, reward="collection_top_half", "gold reward committed");
@@ -1771,8 +1828,9 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
                     .all(|v| slot.is_none() && v.account == ch.account),
             "potion vault owner mismatch"
         );
+        let operation = self.world_operation.clone();
         self.call(move |db| {
-            let tx = db.transaction()?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let (raw, items): (String, String) = tx.query_row(
                 "SELECT stats,items FROM characters WHERE id=?1 AND account=?2 AND revision=?3 AND alive=1",
                 params![ch.id, ch.account, ch.revision], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -1794,7 +1852,7 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
                 params![ch.id, ch.account, ch.revision - 1, serde_json::to_string(&ch)?, serde_json::to_string(&ch.items)?])?;
             ensure!(n == 1, "permanent potion commit lost its reservation");
             for vault in vaults { vaults::save(&tx, &vault)?; }
-            tx.commit()?;
+            world_events::finish_operation(&tx, operation.as_ref(), &serde_json::json!({"revision":ch.revision}))?;tx.commit()?;
             Ok(ch.revision)
         }).await
     }
@@ -1819,19 +1877,15 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
             characters.iter().all(|(ch, _)| accounts.insert(ch.account)),
             "progress batch repeats an account"
         );
-        self.call(move|db| {
-            let tx=db.transaction()?;
-            for (ch,assists) in characters {
-                let raw:String=tx.query_row("SELECT stats FROM characters WHERE id=?1 AND account=?2 AND alive=1 AND revision=?3",params![ch.id,ch.account,ch.revision],|r|r.get(0)).with_context(||format!("progress conflict: dead, missing or stale character {} at revision {}",ch.id,ch.revision))?;
-                let saved:Character=serde_json::from_str(&raw)?;
-                ensure!(ch.alive && ch.schema==saved.schema && ch.class==saved.class && ch.level>=saved.level && ch.exp>=saved.exp && ch.fame>=saved.fame && ch.xp_boost.bonus_exp>=saved.xp_boost.bonus_exp,"progress snapshot lost committed experience");
-                ch.lifetime.follows(&saved.lifetime)?;
-                tx.execute("UPDATE characters SET stats=?3 WHERE id=?1 AND account=?2",params![ch.id,ch.account,serde_json::to_string(&ch)?])?;
-                death_awards::save_assists(&tx,&ch,saved.level,&assists)?;
+        self.call(move |db| {
+            let tx = db.transaction()?;
+            for (ch, assists) in characters {
+                write_progress_row(&tx, &ch, &assists)?;
             }
             tx.commit()?;
             Ok(())
-        }).await
+        })
+        .await
     }
     pub(crate) async fn source_character_alive(
         &self,
@@ -1862,13 +1916,22 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
         })
         .await
     }
-    pub async fn death(&self, mut ch: Character, killed_by: String) -> Result<()> {
+    pub async fn death(&self, ch: Character, killed_by: String) -> Result<()> {
+        self.settle_death(ch, killed_by, None).await
+    }
+    pub(crate) async fn settle_death(
+        &self,
+        mut ch: Character,
+        killed_by: String,
+        feed_damage: Option<i64>,
+    ) -> Result<()> {
         ch.xp_boost.active = false;
         ensure!(
             !ch.alive && ch.hp == 0 && ch.fame >= 0 && ch.revision >= 0 && ch.revision < i32::MAX,
             "death snapshot must be dead with nonnegative fame and a valid revision"
         );
         let content = self.content.clone();
+        let feed = self.discord_deaths.clone();
         self.call(move |db| {
             let tx = db.transaction()?;
             let (raw, items): (String, String) = tx.query_row(
@@ -1881,11 +1944,7 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
                 && serde_json::from_str::<Vec<i32>>(&items)? == ch.items,
                 "death snapshot lost committed progress or equipment");
             ch.lifetime.follows(&saved.lifetime)?;
-            ch.lifetime.level_assists=ch.lifetime.level_assists.max(tx.query_row(account_save::ASSIST_COUNT,[ch.id],|r|r.get::<_,u64>(0))?);
-            let history=death_awards::history(&tx,&ch)?;
-            let wallet=tx.query_row("SELECT balance,earned FROM account_fame WHERE account=?1",[ch.account],|r|Ok((r.get(0)?,r.get(1)?))).context("account fame wallet missing")?;
-            let guild=guilds::membership(&tx,ch.account)?.map(|m|tx.query_row("SELECT fame,earned FROM guilds WHERE id=?1",[m.id],|r|Ok((r.get(0)?,r.get(1)?)))).transpose()?;
-            let receipt=death_awards::evaluate(&ch,&ch.lifetime,history,&content,death_awards::PayoutBalances{wallet,guild})?;
+            let receipt=death_awards::receipt(&tx,&mut ch,&content)?;
             let bonus=receipt.rows.iter().find(|r|r.kind==death_awards::BonusKind::WellEquipped).map_or(0,|r|r.amount);
             let total = receipt.total;
             let awards=serde_json::to_string(&receipt.rows)?;
@@ -1900,6 +1959,12 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
                 "account fame wallet missing");
             guilds::credit_death(&tx,ch.account,total)?;
             tx.commit()?;
+            if let Some(hp_lost) = feed_damage
+                && let Err(error) = feed.record(db, &content, &ch, hp_lost)
+            {
+                tracing::error!(account=ch.account, character=ch.id, class=ch.class, %killed_by, %error,
+                    "committed death omitted from Discord feed");
+            }
             tracing::info!(account=ch.account, character=ch.id, policy=?receipt.policy, completeness=?ch.lifetime.completeness, base_fame=ch.fame, awards=%awards, equipment_fame=bonus, total_fame=total, "permanent death award committed");
             Ok(())
         }).await

@@ -7,6 +7,10 @@ use tokio::sync::mpsc;
 #[cfg(test)]
 mod tests;
 
+// Dec 7 2026: 22 humans + 50 bots filled max_players=72 and humans were refused "development world full".
+// Dec 18 2026: yielding bots took 4.5 min median (9.5 min p90) to leave via Nexus; 4 slots let 32 logins in 4 h hit "world full".
+const HUMAN_HEADROOM: usize = 8;
+
 pub(super) struct Departure {
     pub profile: Profile,
     pub account: i32,
@@ -44,15 +48,16 @@ async fn fill(
     app: &App,
     done: &mpsc::Sender<Departure>,
     online: &mut BTreeMap<&'static str, i32>,
+    veterans: &mut BTreeSet<&'static str>,
     resting: &BTreeMap<&'static str, Instant>,
 ) -> Result<()> {
     if online.len() >= app.bot_population {
         return Ok(());
     }
-    let targets = targets(app.bot_population);
+    let targets = targets(app.bot_population - app.bot_veterans);
     let classes = app.content.classes.len();
     let mut counts = [0usize; 4];
-    for (&identity, &account) in online.iter() {
+    for (&identity, &account) in online.iter().filter(|(i, _)| !veterans.contains(*i)) {
         counts[rank_band(identity, app.store.account_stars(account).await?, classes)] += 1;
     }
     let mut profiles: Vec<_> = persona::PERSONAS
@@ -91,17 +96,43 @@ async fn fill(
         };
         candidates.push((profile, rank_band(profile.identity, stars, classes)));
     }
+    let mut below_twenty = BTreeSet::new();
+    let mut veterans_exhausted = false;
     while online.len() < app.bot_population {
+        // Owner, Nov 2026: extra slots beyond the rank mix go to level 20s, so the Realm has enough of them.
+        let veteran = !veterans_exhausted && veterans.len() < app.bot_veterans;
         let Some(index) = candidates
             .iter()
             .enumerate()
-            .filter(|(_, (_, band))| counts[*band] < targets[*band])
-            .max_by_key(|(_, (_, band))| targets[*band] - counts[*band])
+            .filter(|(_, (p, band))| {
+                if veteran {
+                    !p.is_guest() && !below_twenty.contains(p.identity)
+                } else {
+                    counts[*band] < targets[*band]
+                }
+            })
+            .max_by_key(|(_, (_, band))| {
+                if veteran {
+                    0
+                } else {
+                    targets[*band] - counts[*band]
+                }
+            })
             .map(|(index, _)| index)
         else {
+            if veteran {
+                // Too few free level 20s must not starve the rank bands (Dec 5 2026: 8/50 online).
+                tracing::warn!(
+                    veterans = veterans.len(),
+                    target = app.bot_veterans,
+                    "no free level 20 persona for a veteran slot; filling rank bands"
+                );
+                veterans_exhausted = true;
+                continue;
+            }
             break;
         };
-        let (profile, _) = candidates.swap_remove(index);
+        let (profile, candidate_band) = candidates.swap_remove(index);
         let character = match runtime::persona_character(app, profile).await {
             Ok(character) => character,
             Err(error)
@@ -126,7 +157,18 @@ async fn fill(
             app.store.account_stars(account).await?,
             classes,
         );
-        if counts[band] >= targets[band] {
+        if veteran && character.level != 20 {
+            tracing::info!(
+                account,
+                name = character.name,
+                level = character.level,
+                "persona is not level 20; remaining offline from a veteran slot"
+            );
+            below_twenty.insert(profile.identity);
+            candidates.push((profile, candidate_band));
+            continue;
+        }
+        if !veteran && counts[band] >= targets[band] {
             tracing::info!(
                 account,
                 name = character.name,
@@ -136,6 +178,23 @@ async fn fill(
                 "persona rank changed before admission; remaining offline"
             );
             continue;
+        }
+        // Bots only use admission capacity beyond a few slots kept free for human logins.
+        let claimed = app
+            .owners
+            .lock()
+            .expect("ownership registry poisoned")
+            .len();
+        if claimed + HUMAN_HEADROOM >= app.max_players {
+            tracing::warn!(
+                online = online.len(),
+                target = app.bot_population,
+                claimed,
+                capacity = app.max_players,
+                headroom = HUMAN_HEADROOM,
+                "population below target: keeping slots free for human logins"
+            );
+            break;
         }
         let Some(owner) = app.try_claim(account)? else {
             tracing::warn!(
@@ -170,12 +229,17 @@ async fn fill(
             return Err(error);
         }
         online.insert(profile.identity, account);
-        counts[band] += 1;
+        if veteran {
+            veterans.insert(profile.identity);
+        } else {
+            counts[band] += 1;
+        }
         tracing::info!(
             account,
             name,
             profile = profile.identity,
             band,
+            veteran,
             ?counts,
             ?targets,
             online = online.len(),
@@ -198,6 +262,7 @@ async fn maintain(
     done: &mpsc::Sender<Departure>,
     departed: &mut mpsc::Receiver<Departure>,
     online: &mut BTreeMap<&'static str, i32>,
+    veterans: &mut BTreeSet<&'static str>,
     resting: &mut BTreeMap<&'static str, Instant>,
 ) -> Result<()> {
     let stopping = lifecycle::drain::stopping(app);
@@ -222,6 +287,7 @@ async fn maintain(
                             .await?;
                     }
                     online.remove(exit.profile.identity);
+                    veterans.remove(exit.profile.identity);
                     resting.insert(
                         exit.profile.identity,
                         app.world.clock.now() + Duration::from_secs(20 * 60),
@@ -234,7 +300,8 @@ async fn maintain(
                         "inhabitant session ended"
                     );
                 }
-                fill(app, done, online, resting).await
+                yield_capacity(app, online);
+                fill(app, done, online, veterans, resting).await
             })
             .await
     }
@@ -259,11 +326,78 @@ async fn maintain(
     Ok(())
 }
 
+fn yielders(
+    claimed: usize,
+    capacity: usize,
+    online: &BTreeMap<&'static str, i32>,
+    yielding: &BTreeSet<i32>,
+) -> Vec<i32> {
+    // Yielding bots still hold their claim until they leave from Nexus; ask only for the remainder.
+    let deficit = (claimed + HUMAN_HEADROOM)
+        .saturating_sub(capacity)
+        .saturating_sub(yielding.len());
+    online
+        .values()
+        .copied()
+        .filter(|account| !yielding.contains(account))
+        .take(deficit)
+        .collect()
+}
+
+// Dec 17 2026: bots refilled after a restart before humans returned; 78 human logins were refused "world full".
+fn yield_capacity(app: &App, online: &BTreeMap<&'static str, i32>) {
+    let claimed = app
+        .owners
+        .lock()
+        .expect("ownership registry poisoned")
+        .len();
+    let mut society = app.society.lock().expect("adventure registry poisoned");
+    let accounts = yielders(claimed, app.max_players, online, &society.yielding);
+    if accounts.is_empty() {
+        return;
+    }
+    tracing::info!(
+        claimed,
+        capacity = app.max_players,
+        headroom = HUMAN_HEADROOM,
+        yielding = accounts.len(),
+        "bots yielding capacity to human logins"
+    );
+    for account in accounts {
+        tracing::info!(
+            account,
+            "inhabitant session ending early to free a human login slot"
+        );
+        society.yielding.insert(account);
+    }
+}
+
+pub(super) fn session_due(app: &App, until: Option<Instant>, account: i32) -> bool {
+    until.is_some_and(|deadline| {
+        app.world.clock.now() >= deadline
+            || app
+                .society
+                .lock()
+                .expect("adventure registry poisoned")
+                .yielding
+                .contains(&account)
+    })
+}
+
 pub(super) async fn start(app: &App) -> Result<()> {
     let (done, mut departed) = mpsc::channel(app.bot_population.max(1));
     let mut online = BTreeMap::new();
+    let mut veterans = BTreeSet::new();
     let mut resting = BTreeMap::new();
-    maintain(app, &done, &mut departed, &mut online, &mut resting).await?;
+    maintain(
+        app,
+        &done,
+        &mut departed,
+        &mut online,
+        &mut veterans,
+        &mut resting,
+    )
+    .await?;
     let app = app.clone();
     let mut shutdown = app.shutdown.subscribe();
     let supervisor = app.world.supervisor.clone();
@@ -280,7 +414,15 @@ pub(super) async fn start(app: &App) -> Result<()> {
                 if *shutdown.borrow() {
                     return Ok(());
                 }
-                maintain(&app, &done, &mut departed, &mut online, &mut resting).await?;
+                maintain(
+                    &app,
+                    &done,
+                    &mut departed,
+                    &mut online,
+                    &mut veterans,
+                    &mut resting,
+                )
+                .await?;
             }
         },
     );

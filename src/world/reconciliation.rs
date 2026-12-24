@@ -39,7 +39,11 @@ pub(super) fn attack_cooldown(
 }
 
 pub(super) fn goto(p: &mut Player, own: bool, body: Vec<u8>) {
-    if own && p.controller == Controller::Human {
+    // Server-driven players already read authoritative positions; no client needs to rebase.
+    if p.controller != Controller::Human {
+        return;
+    }
+    if own {
         p.audit_motion.boundary();
     }
     let Some(output) = &p.tx else { return };
@@ -54,6 +58,11 @@ pub(super) fn goto(p: &mut Player, own: bool, body: Vec<u8>) {
     // ACK has no object ID, so other players' GOTOs must share the same FIFO.
     p.goto_acks.push_back((own, Instant::now()));
     send(p, wire::GOTO, body);
+}
+
+pub(crate) fn attack_period(dex: i32, item_rate: f32, berserk: bool) -> f32 {
+    let frequency = 0.0015 + (0.008 - 0.0015) * f64::from(dex) / 75.;
+    (1. / frequency / f64::from(item_rate) / if berserk { 1.5 } else { 1. }).floor() as f32
 }
 
 impl Player {
@@ -71,8 +80,7 @@ impl Player {
                     .statuses
                     .get(&crate::condition::BERSERK)
                     .is_some_and(|(_, until)| now >= *until && now - until < 1000);
-        let frequency = 0.0015 + (0.008 - 0.0015) * f64::from(dex) / 75.;
-        (1. / frequency / f64::from(item_rate) / if berserk { 1.5 } else { 1. }).floor() as f32
+        attack_period(dex, item_rate, berserk)
     }
     pub(super) fn advertised_weapon(&self, kind: u16) -> bool {
         self.weapon_ticks
@@ -86,7 +94,8 @@ impl Player {
             .fold(current, |dex, (_, _, past)| dex.max(*past))
     }
     pub(super) fn remember_weapon_tick(&mut self, dex: i32) {
-        if self.controller != Controller::Human {
+        // A departing player has no client left to acknowledge ticks.
+        if self.controller != Controller::Human || self.departing {
             return;
         }
         if self.weapon_ticks.len() == ACK_LIMIT {
@@ -98,16 +107,6 @@ impl Player {
                 lose(&output.lost, "tick_ack_backlog");
             }
             return;
-        }
-        if self
-            .weapon_ticks
-            .back()
-            .is_none_or(|(_, weapon, previous_dex)| {
-                *weapon != self.character.items[0] || *previous_dex != dex
-            })
-            && let Some(trace) = self.tx.as_ref().and_then(|o| o.trace.as_ref())
-        {
-            trace.event("weapon_advertised",None,None,serde_json::json!({"tick":self.tick,"weapon":self.character.items[0],"dex":dex,"state_revision":self.audit_revision}));
         }
         self.weapon_ticks
             .push_back((self.tick, self.character.items[0], dex));
@@ -142,14 +141,17 @@ impl World {
         if p.controller != Controller::Human || !p.active() || !p.known.contains(&target) {
             return None;
         }
-        self.entities
-            .get(&target)
-            .filter(|e| e.hp > 0 && self.content.objects[&e.kind].enemy)
+        // HP-less enemies (Tutorial Guns) never die but still take hits, which count toward accuracy.
+        self.entities.get(&target).filter(|e| {
+            let o = &self.content.objects[&e.kind];
+            o.enemy && (e.hp > 0 || o.hp == 0)
+        })
     }
 
     pub fn native_enemy_hit(
         &mut self,
         id: i32,
+        client_ms: i32,
         bullet: u8,
         target: i32,
         killed: bool,
@@ -159,19 +161,64 @@ impl World {
         }
         // Client-seen hits land with the server's shared damage roll, as Kithio's ForceHit does; lag must not turn visible hits into misses: https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/networking/handlers/EnemyHitPacketHandler.cs
         let Some(e) = self.predicted_death_target(id, target) else {
+            tracing::debug!(
+                player = id,
+                target,
+                bullet,
+                "native enemy hit ignored: target not a known living enemy"
+            );
             return Ok(());
         };
-        let Some(index) = self.bullets.iter().position(|b| {
-            b.friendly
-                && b.owner == id
-                && b.id == bullet
-                && !b.hit.contains(&-1)
-                && (b.spec.multi_hit || b.hit.is_empty())
-                && self.hittable(b, e)
-        }) else {
+        // Native SHOOT (<128) and server-emitted volleys (>=128) share this list in disjoint ID halves.
+        let projectiles = &self.client_bullets;
+        let rejection = |b: &Bullet| {
+            if !b.client_shot_ms.is_none_or(|fired| {
+                client_ms
+                    .checked_sub(fired)
+                    .is_some_and(|age| age >= 0 && age as f32 <= b.spec.lifetime)
+            }) {
+                Some("report outside projectile lifetime")
+            } else if b.hit.contains(&-1) {
+                Some("projectile already struck cover")
+            } else if !b.spec.multi_hit && !b.hit.is_empty() {
+                Some("non-piercing projectile already hit")
+            } else if !self.hittable(b, e) {
+                Some("target not hittable")
+            } else {
+                None
+            }
+        };
+        let own = |b: &&Bullet| b.friendly && b.owner == id && b.id == bullet;
+        let Some(index) = projectiles
+            .iter()
+            .position(|b| own(&b) && rejection(b).is_none())
+        else {
+            match projectiles.iter().find(own) {
+                None => tracing::info!(
+                    player = id,
+                    target,
+                    bullet,
+                    client_ms,
+                    "native enemy hit ignored: no such projectile"
+                ),
+                Some(b) => tracing::info!(
+                    player = id,
+                    target,
+                    enemy_kind = e.kind,
+                    bullet,
+                    client_ms,
+                    client_shot_ms = ?b.client_shot_ms,
+                    lifetime_ms = b.spec.lifetime,
+                    prior_hits = ?b.hit,
+                    hp = e.hp,
+                    conditions = e.conditions(self.now),
+                    reason = rejection(b).expect("no accepted projectile"),
+                    "native enemy hit ignored"
+                ),
+            }
             return Ok(());
         };
-        let b = &self.bullets[index];
+        let b = &projectiles[index];
         let reach = b.spec.speed * b.spec.lifetime / 10000.
             + b.spec.amplitude.abs()
             + b.spec.magnitude
@@ -187,33 +234,45 @@ impl World {
             );
             return Ok(());
         }
-        let mut bullets = std::mem::take(&mut self.bullets);
-        self.detached_bullets = bullets.len();
-        self.bullet_hit(&mut bullets[index], target);
-        bullets.append(&mut self.bullets);
-        self.bullets = bullets;
-        self.detached_bullets = 0;
+        let mut bullets = std::mem::take(&mut self.client_bullets);
+        if self.bullet_hit(&mut bullets[index], target) && !bullets[index].hit.contains(&target) {
+            // Retain the reported hit itself, so it still lands if the projectile expires first.
+            self.owed_shots.push((bullets[index].clone(), target));
+            bullets[index].hit.insert(target);
+        }
+        self.client_bullets = bullets;
         Ok(())
     }
 
+    pub(super) fn owed_shot_step(&mut self) {
+        for (mut bullet, target) in std::mem::take(&mut self.owed_shots) {
+            if !self.entities.contains_key(&target) {
+                tracing::warn!(
+                    player = bullet.owner,
+                    actor = target,
+                    "owed reported hit dropped: target already gone"
+                );
+            } else if self.bullet_hit(&mut bullet, target) && !bullet.hit.contains(&target) {
+                self.owed_shots.push((bullet, target));
+            }
+        }
+    }
     fn native_predicted_enemy_death(&mut self, id: i32, bullet: u8, target: i32) -> Result<()> {
         self.players
             .get(&id)
             .context("enemy death report player missing")?;
         if self.predicted_death_target(id, target).is_some() {
-            let bullets = &self.bullets;
+            let born = self
+                .client_bullets
+                .iter()
+                .find(|b| b.friendly && b.owner == id && b.id == bullet)
+                .map(|b| b.born);
             self.players
                 .get_mut(&id)
                 .unwrap()
                 .predicted_deaths
                 .entry(target)
-                .or_insert_with(|| {
-                    let born = bullets
-                        .iter()
-                        .find(|b| b.friendly && b.owner == id && b.id == bullet)
-                        .map(|b| b.born);
-                    (bullet, born)
-                });
+                .or_insert((bullet, born));
         }
         Ok(())
     }
@@ -231,12 +290,8 @@ impl World {
         for (id, target, bullet, born) in pending {
             let alive = self.predicted_death_target(id, target).is_some();
             if alive
-                && self.bullets.iter().any(|b| {
-                    b.friendly
-                        && b.owner == id
-                        && b.id == bullet
-                        && Some(b.born) == born
-                        && !b.hit.contains(&target)
+                && self.owed_shots.iter().any(|(b, actor)| {
+                    b.owner == id && b.id == bullet && *actor == target && Some(b.born) == born
                 })
             {
                 continue;
@@ -325,23 +380,6 @@ impl World {
             crate::server::lifecycle::controller("native position is outside world bounds")
         );
         Ok(())
-    }
-
-    pub fn acknowledge_autonomous_goto(&mut self, id: i32) -> Result<()> {
-        ensure!(
-            self.players
-                .get(&id)
-                .context("GOTO ACK player missing")?
-                .controller
-                == Controller::Autonomous,
-            "GOTO ACK requires autonomous ownership"
-        );
-        self.acknowledge_goto(
-            id,
-            self.now
-                .try_into()
-                .context("autonomous GOTO clock overflow")?,
-        )
     }
 
     pub fn acknowledge_goto(&mut self, id: i32, time: i32) -> Result<()> {
@@ -443,6 +481,8 @@ impl World {
         // Ruffle allocated the shot before the correction, even though no authoritative bullet survives.
         p.roll_damage(spec);
         p.consume_discarded_shot(id, time, bullet, count);
+        self.client_bullets
+            .retain(|b| !b.is_client_shot(id, bullet));
         Ok(())
     }
     pub fn correct_native_shot(
@@ -515,7 +555,7 @@ impl World {
                 if let Some(output) = &p.tx {
                     lose(&output.lost, "goto_ack_timeout");
                 }
-                p.departing = true;
+                p.mark_departing(*id);
                 tracing::error!(
                     player = id,
                     "GOTO acknowledgement timed out; connection closed"

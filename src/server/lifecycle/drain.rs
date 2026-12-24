@@ -322,6 +322,10 @@ pub(crate) fn routes() -> Router<App> {
         .route("/internal/lifecycle/status", post(status_request))
         .route("/internal/lifecycle/cancel", post(cancel_request))
         .route("/internal/lifecycle/restart", post(restart::request))
+        .route(
+            "/internal/lifecycle/restart-hazards",
+            post(restart::hazards),
+        )
 }
 async fn prepare_request(
     State(a): State<App>,

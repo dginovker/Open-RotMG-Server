@@ -50,7 +50,7 @@ impl std::fmt::Display for Stage {
     }
 }
 
-type Completion = Option<std::result::Result<(), String>>;
+type Completion<T = ()> = Option<std::result::Result<T, String>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CloseReason {
@@ -101,12 +101,12 @@ impl std::error::Error for NestedFinalization {}
 struct Finalization {
     avatar: i32,
     transfer: Option<Vec<u8>>,
-    done: tokio::sync::watch::Receiver<Completion>,
+    done: tokio::sync::watch::Receiver<Completion<DepartureOutcome>>,
 }
 struct FinalizationGuard {
     registry: Arc<Mutex<BTreeMap<i32, Claim>>>,
     expected: Vec<(i32, Arc<()>)>,
-    completion: tokio::sync::watch::Sender<Completion>,
+    completion: tokio::sync::watch::Sender<Completion<DepartureOutcome>>,
     transfer: Option<crate::world::TransferReservation>,
     finished: bool,
     #[cfg(test)]
@@ -130,9 +130,19 @@ impl Drop for FinalizationGuard {
         }
     }
 }
-pub(crate) struct Finalized(tokio::sync::watch::Receiver<Completion>);
+pub(crate) struct Finalized(tokio::sync::watch::Receiver<Completion<DepartureOutcome>>);
 impl Finalized {
-    pub(crate) async fn wait(mut self) -> Result<()> {
+    pub(crate) async fn wait(self) -> Result<()> {
+        self.outcome().await.map(|_| ())
+    }
+    pub(crate) async fn wait_transfer(self) -> Result<()> {
+        ensure!(
+            self.outcome().await? == DepartureOutcome::TransferReady,
+            "transfer cancelled; origin session retired"
+        );
+        Ok(())
+    }
+    async fn outcome(mut self) -> Result<DepartureOutcome> {
         loop {
             if let Some(result) = self.0.borrow().clone() {
                 return result.map_err(anyhow::Error::msg);
@@ -555,10 +565,10 @@ fn generations(a: &App, accounts: &[i32]) -> Result<Vec<(i32, Arc<()>)>> {
 }
 
 #[derive(Debug)]
-pub(crate) struct AccountBusy;
+pub(crate) struct AccountBusy(i32);
 impl std::fmt::Display for AccountBusy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("account already has an active session")
+        write!(f, "account {} already has an active session", self.0)
     }
 }
 impl std::error::Error for AccountBusy {}
@@ -571,7 +581,7 @@ impl App {
         let _admission = drain::admission(self)?;
         let mut owners = self.owners.lock().expect("ownership registry poisoned");
         self.world.supervisor.ensure_running()?;
-        ensure!(!owners.contains_key(&id), AccountBusy);
+        ensure!(!owners.contains_key(&id), AccountBusy(id));
         if owners.len() >= self.max_players {
             return Ok(None);
         }
@@ -803,36 +813,42 @@ fn begin_finalization(
     let work = async move {
         let mut stop_acknowledged = false;
         let result = AssertUnwindSafe(async {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(15),
-                FINALIZING.scope((), async {
-                    stop_owned_avatar(&app, account, &expected[0].1, avatar).await?;
-                    stop_acknowledged = true;
-                    super::settle_giver_credits(&app, avatar).await?;
-                    let result =
-                        self::account(&app, vec![account], "finalization", move |app| async move {
-                            super::depart_inner_with_transfer(&app, avatar, transfer_key).await
-                        })
-                        .await;
-                    if let Err(error) = &result {
-                        fail_owned(
-                            &app.owners,
-                            &expected,
-                            "finalization",
-                            Stage::Retirement,
-                            format!("reason={reason}: {error:#}"),
-                        );
-                        if !stop_acknowledged {
-                            stop_owned_avatar(&app, account, &expected[0].1, avatar).await?;
-                            stop_acknowledged = true;
-                            wait_pending(&app, account, &expected[0].1).await?;
-                        }
+            let save = FINALIZING.scope((), async {
+                stop_owned_avatar(&app, account, &expected[0].1, avatar).await?;
+                stop_acknowledged = true;
+                while !super::settle_giver_credits(&app, avatar).await? {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                let result =
+                    self::account(&app, vec![account], "finalization", move |app| async move {
+                        super::depart_inner_with_transfer(&app, avatar, transfer_key).await
+                    })
+                    .await;
+                if let Err(error) = &result {
+                    fail_owned(
+                        &app.owners,
+                        &expected,
+                        "finalization",
+                        Stage::Retirement,
+                        format!("reason={reason}: {error:#}"),
+                    );
+                    if !stop_acknowledged {
+                        stop_owned_avatar(&app, account, &expected[0].1, avatar).await?;
+                        stop_acknowledged = true;
+                        wait_pending(&app, account, &expected[0].1).await?;
                     }
-                    result
-                }),
-            )
-            .await
-            .context("finalization deadline exceeded; accepted work remains owned")?
+                }
+                result
+            });
+            tokio::pin!(save);
+            // Abandoning a slow save stranded the account until restart; finishing it releases the player.
+            tokio::select! {
+                result = &mut save => result,
+                () = tokio::time::sleep(std::time::Duration::from_secs(15)) => {
+                    tracing::warn!(account, avatar, %reason, "finalization still saving after 15s");
+                    save.await
+                }
+            }
         })
         .catch_unwind()
         .await;
@@ -865,7 +881,7 @@ fn begin_finalization(
             )
         });
         if let Some(transfer) = &mut guard.transfer {
-            if result.is_ok() {
+            if matches!(result, Ok(DepartureOutcome::TransferReady)) {
                 transfer.disarm();
             } else {
                 transfer.revoke();
@@ -1160,7 +1176,13 @@ pub(super) fn collector_death_candidate(a: &App, account: i32, avatar: i32) -> R
     ensure!(claim.matches_avatar(avatar), "stale death candidate avatar");
     Ok(!claim.pending && claim.finalization.is_none())
 }
-pub(super) fn require_progress_owner(a: &App, account: i32, player: i32) -> Result<()> {
+/// `journaled`: a staged terminal holds the progress and its Store receipt settles it without an account reservation.
+pub(super) fn require_progress_owner(
+    a: &App,
+    account: i32,
+    player: i32,
+    journaled: bool,
+) -> Result<()> {
     let owners = a.owners.lock().expect("ownership registry poisoned");
     let claim = owners
         .get(&account)
@@ -1168,9 +1190,10 @@ pub(super) fn require_progress_owner(a: &App, account: i32, player: i32) -> Resu
     ensure!(
         claim.avatar == Some(player)
             && claim.owner_present
-            && claim.pending
+            && (claim.pending || journaled)
             && claim.finalization.is_none(),
-        "native pause progress owner is stale, unreserved or closing"
+        "native pause progress owner is stale, unreserved or closing: journaled={journaled} pending={}",
+        claim.pending
     );
     Ok(())
 }
@@ -1181,14 +1204,24 @@ pub(super) fn reserve_player(
     player: i32,
     operation: &'static str,
 ) -> Result<Option<Operation>> {
-    let expected = generations(a, &[account])?;
+    reserve_players(a, [(account, player)], operation)
+}
+
+pub(super) fn reserve_players<const N: usize>(
+    a: &App,
+    players: [(i32, i32); N],
+    operation: &'static str,
+) -> Result<Option<Operation>> {
+    let expected = generations(a, &players.map(|(account, _)| account))?;
     match reserve(a, &expected, operation) {
         Ok(guard) => {
-            bind(&a.owners, account, &guard.accounts[0].1, player)?;
+            for ((account, player), (_, generation)) in players.into_iter().zip(&guard.accounts) {
+                bind(&a.owners, account, generation, player)?;
+            }
             Ok(Some(guard))
         }
         Err(error) if error.is::<Busy>() || error.is::<CloseReason>() => {
-            tracing::debug!(account, player, operation, error=%error, "completion preparation not admitted");
+            tracing::debug!(?players, operation, error=%error, "completion preparation not admitted");
             Ok(None)
         }
         Err(error) => Err(error),

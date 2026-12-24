@@ -205,7 +205,7 @@ pub(crate) fn pre_migration_backup(
         backup,
         sha256,
         source_schema,
-        target_schema: 23,
+        target_schema: 25,
         outcome,
     })?;
     ensure!(

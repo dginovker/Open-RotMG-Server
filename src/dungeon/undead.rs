@@ -1,3 +1,4 @@
+use crate::content::game::geometry::{GroupSelection, PopulationSelector};
 use crate::content::{Cell, Content, Map};
 use anyhow::{Context, Result, ensure};
 use rand::{Rng, SeedableRng, seq::SliceRandom};
@@ -26,20 +27,42 @@ impl Room {
 // The 2012 example layout leaves void around chambers instead of packing them wall to wall: https://web.archive.org/web/20120425182543/http://forums.wildshadow.com/wiki/realm-mad-god/undead-lair
 const GAP: i32 = 4;
 
-// A lair room holds one enemy group, as in the map this server shipped before the
-// procedural generator (data/undead-lair.wmap): skeletons, mummies, constructs, slimes,
-// reapers and vampires each keep their own rooms.
-const FAMILIES: [&[u16]; 6] = [
-    &[0xd91, 0xd92, 0xd93, 0xd94, 0xd95],
-    &[0xd96, 0xd97, 0xd98],
-    &[0xd99, 0xd9a],
-    &[0xd9b, 0xd9e],
-    &[0xda4],
-    &[0xda5, 0xda6],
-];
-
 // Period guides establish the room shapes, not the lost official generator's distributions.
-pub fn generate(content: &Content, seed: u64) -> Result<Map> {
+pub(super) fn generate_for(
+    content: &Content,
+    generator: &crate::content::game::geometry::Generator,
+    seed: u64,
+) -> Result<Map> {
+    let [boss, retreat] = generator.placements("boss-and-exit")?;
+    let decorations = generator.placements::<5>("room-dressing")?;
+    let skeletons = generator.placements::<5>("skeletons")?;
+    let mummies = generator.placements::<3>("mummies")?;
+    let constructs = generator.placements::<2>("constructs")?;
+    let slimes = generator.placements::<2>("slimes")?;
+    let reaper = generator.placements::<1>("reaper")?;
+    let vampires = generator.placements::<2>("vampires")?;
+    let families = [
+        skeletons.as_slice(),
+        mummies.as_slice(),
+        constructs.as_slice(),
+        slimes.as_slice(),
+        reaper.as_slice(),
+        vampires.as_slice(),
+    ];
+    let bat_room = |id: &str| {
+        generator
+            .rooms
+            .iter()
+            .filter(|room| room.id == id)
+            .flat_map(|room| &room.groups)
+            .filter(|group| matches!(group.selection, GroupSelection::Weighted))
+            .flat_map(|group| &group.choices)
+            .find(|p| {
+                matches!(&p.population.selector, PopulationSelector::Group { name, .. } if name == "Lair Bats")
+            })
+            .with_context(|| format!("Undead Lair room {id} lacks its weighted Lair Bats population"))
+    };
+    let bats = [bat_room("default")?, bat_room("default-shape-1")?];
     let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
     let mut rooms = vec![Room {
         x: 0,
@@ -155,6 +178,7 @@ pub fn generate(content: &Content, seed: u64) -> Result<Map> {
         "Undead Lair seed {seed}: map exceeds bounds"
     );
     let mut map = Map {
+        elevation: None,
         width,
         height,
         cells: vec![
@@ -202,12 +226,25 @@ pub fn generate(content: &Content, seed: u64) -> Result<Map> {
         }
         if number != 0 && number != entrance {
             sites.shuffle(&mut rng);
-            let family = *FAMILIES.choose(&mut rng).unwrap();
-            for _ in 0..rng.gen_range(6..=10) {
+            let bats = bats[usize::from(room.round)];
+            let (family, count) = if rng.gen_bool(bats.probability) {
+                // The corridor pass clears these cells; reserve enough surviving sites for the XML count.
+                sites.retain(|&i| {
+                    let (x, y) = (i as i32 % width, i as i32 / width);
+                    !edges
+                        .iter()
+                        .any(|e| (e.x..e.x + e.w).contains(&x) && (e.y..e.y + e.h).contains(&y))
+                });
+                let p = &bats.population;
+                (p.selector.candidates(), rng.gen_range(p.min..=p.max))
+            } else {
+                (*families.choose(&mut rng).unwrap(), rng.gen_range(6..=10))
+            };
+            for _ in 0..count {
                 let i = sites.pop().context("Undead Lair room has no enemy site")?;
                 map.cells[i].object = Some(*family.choose(&mut rng).unwrap());
             }
-            for kind in [0xda2, 0xda3, 0x1801, 0x1802, 0x1803] {
+            for kind in decorations {
                 if rng.gen_bool(0.5) {
                     let i = sites
                         .pop()
@@ -240,11 +277,11 @@ pub fn generate(content: &Content, seed: u64) -> Result<Map> {
         }
     }
     let (bx, by) = rooms[0].center();
-    map.cells[(by * width + bx) as usize].object = Some(0xd90);
+    map.cells[(by * width + bx) as usize].object = Some(boss);
     let (sx, sy) = rooms[entrance].center();
     let cell = &mut map.cells[(sy * width + sx) as usize];
     cell.ground = 0x65;
-    cell.object = Some(0x703);
+    cell.object = Some(retreat);
     cell.region = 1;
     map.spawns.push((sx as f32 + 0.5, sy as f32 + 0.5));
     // The 2012 footage shows dark endpoint motifs and eight boss candles: https://www.youtube.com/watch?v=SXTEcrN4bII&t=237s (tile raster reconstructed, not an original template).

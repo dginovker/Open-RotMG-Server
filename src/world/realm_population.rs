@@ -1,7 +1,7 @@
 use super::*;
 
-// Population dependence is period-documented; the empty spare, bounds/300s grace are reconstruction policy:
-// https://github.com/OpenRotMG/Open-RotMG-Server/issues/1344
+// Spare-per-occupied-Realm growth scattered a small population across eight worlds; grow only on exhausted admission:
+// https://github.com/OpenRotMG/Open-RotMG-Server/issues/1457
 pub(crate) const MAX_CURRENT: usize = 8;
 const IDLE_GRACE: Duration = Duration::from_secs(300);
 
@@ -219,6 +219,7 @@ impl Directory {
                         crate::endgame::RealmCycle::new(world.hero_identities())?,
                         self.tick * 50,
                         now,
+                        Arc::new(id.into()),
                     );
                     record.portal = Some(self.install_realm_portal(slot)?);
                     record.portal_slot = slot;
@@ -286,13 +287,11 @@ impl Directory {
             self.idle.remove(&id);
         }
         let available = self.available_realms();
-        if available.iter().any(|(_, occupancy)| *occupancy == 0) {
+        if !available.is_empty() {
             self.realm_population.bound_reported = None;
             return Ok(());
         }
-        let reason = if !available.is_empty() {
-            "empty_spare"
-        } else if self.endgame.realms.iter().any(|(id, record)| {
+        let reason = if self.endgame.realms.iter().any(|(id, record)| {
             record.enabled
                 && self
                     .worlds
@@ -314,11 +313,7 @@ impl Directory {
                 self.log_realm_population(
                     0,
                     reason,
-                    if reason == "empty_spare" {
-                        "empty spare target unmet: eight current Realm slots; hard capacity remains available"
-                    } else {
-                        "allocation refused: eight current Realm slots; no unreserved open capacity"
-                    },
+                    "allocation refused: eight current Realm slots; no unreserved open capacity",
                 );
                 self.realm_population.bound_reported = Some(reason);
             }
@@ -330,7 +325,7 @@ impl Directory {
             !self.worlds.contains_key(&id),
             "Realm allocation identity collision"
         );
-        let build = self.construction("realm-shore", "Realm", false, None);
+        let build = self.construction("realm", "Realm", false, None);
         let receiver = self.worlds.prepare_replacement(id, self.tick, build)?;
         self.next_world = next;
         self.realm_population.preparing = Some((id, receiver));
@@ -343,7 +338,7 @@ impl Directory {
 #[test]
 fn realm_population_grows_once_when_all_capacity_is_reserved() {
     let path = std::path::Path::new("data");
-    let content = Arc::new(Content::load(path).unwrap());
+    let content = Arc::new(crate::world::test_content());
     let mut d = Directory::test_with_seed(path, content, 1, 1344).unwrap();
     d.issue(1, 1, -3).unwrap();
     d.issue(2, 2, 1).unwrap();

@@ -1,5 +1,5 @@
 use super::*;
-use crate::content::item_values::DEFENSE;
+use crate::content::item_values::{DEFENSE, LIFE};
 use rand::seq::IteratorRandom;
 use std::time::{Duration, Instant};
 
@@ -96,6 +96,7 @@ struct MarketSession {
     until: u64,
     next_move: u64,
     destination: Option<TilePoint>,
+    unsold_quote: Option<[Goods; 2]>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Market {
@@ -122,6 +123,8 @@ pub(crate) struct Market {
     next_request_ms: u64,
     #[serde(default)]
     quote: Option<[Goods; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_unsold_kind: Option<i32>,
     #[serde(default)]
     preparing: bool,
     contacts: Vec<Contact>,
@@ -132,7 +135,7 @@ pub(crate) struct Market {
     #[serde(default, rename = "next_ad")]
     legacy_next_ad: u64,
     #[serde(skip)]
-    next_ad: u64,
+    last_queued_ad: Option<([Goods; 2], u64)>,
     #[serde(skip)]
     pub(in crate::bots) outgoing: Option<Message>,
     #[serde(skip)]
@@ -183,6 +186,9 @@ impl Market {
         ensure!(
             self.contacts.len() <= 32
                 && self.history.len() <= 8
+                && self
+                    .last_unsold_kind
+                    .is_none_or(|kind| (0..=65535).contains(&kind))
                 && self.vault.as_ref().is_none_or(|v| {
                     // One remembered slice of 8 per owned chest.
                     v.len().is_multiple_of(8)
@@ -221,7 +227,7 @@ impl Market {
         self.pending_trade = None;
         self.outgoing = None;
         self.trade = None;
-        self.next_ad = 0;
+        self.last_queued_ad = None;
         self.revoke_trade = false;
         self.next_request_ms = 0;
         if let Some(b) = &mut self.bargain {
@@ -256,7 +262,7 @@ impl Market {
             self.outgoing = None;
         }
         // A Vault trip prepares the same visit; only an outing ends the market session.
-        if !matches!(v.map.name.as_str(), "Nexus" | "Vault") {
+        if !matches!(v.map.template.as_deref(), Some("nexus") | Some("vault")) {
             self.vault_refreshed = false;
             self.end_session(v, "left_nexus");
             self.session_used = false;
@@ -302,7 +308,9 @@ impl Market {
         if item.soulbound || item.unsupported_equipment {
             return Ok(0);
         }
-        let desired = if kind == LIFE {
+        let desired = if crate::bots::holiday::collectible(c, kind) {
+            usize::from(collector(v, kind))
+        } else if kind == LIFE {
             if self.gear_want(v, c, future, LIFE_GEAR_TIER)?.is_some() {
                 2
             } else {
@@ -343,7 +351,9 @@ impl Market {
     }
     fn keep(v: &PlayerView, c: &Content, future: Option<u16>, kind: i32) -> Result<usize> {
         let item = c.get(u16::try_from(kind)?)?;
-        Ok(if matches!(kind, SPEED | DEFENSE | LIFE) {
+        Ok(if crate::bots::holiday::collectible(c, kind) {
+            usize::from(collector(v, kind))
+        } else if matches!(kind, SPEED | DEFENSE | LIFE) {
             0
         } else if let Some(index) = progression::potion_index(c, kind)? {
             (c.classes[&v.character.class].caps[index] - v.character.base_stats[index]).clamp(0, 16)
@@ -359,7 +369,7 @@ impl Market {
     }
     // Live: veterans kept their potions in chests 1-4 while bots read only chest 0.
     fn live_vault(v: &PlayerView) -> Option<Vec<i32>> {
-        (v.map.name == "Vault").then(|| {
+        (v.map.template.as_deref() == Some("vault")).then(|| {
             v.objects
                 .iter()
                 .filter(|o| o.kind == 0x504)
@@ -563,6 +573,11 @@ impl Market {
             .as_ref()
             .is_some_and(|vault| vault.iter().all(|k| *k >= 0))
     }
+    pub(in crate::bots) fn vault_holds(&self, kind: u16) -> bool {
+        self.vault
+            .as_ref()
+            .is_some_and(|vault| vault.contains(&i32::from(kind)))
+    }
     pub(in crate::bots) fn locked(&self) -> bool {
         self.reserved_bargain() || self.incoming.is_some() || self.trade.is_some()
     }
@@ -633,13 +648,16 @@ impl Market {
         {
             return Ok(None);
         }
-        let quotes = self.quotes(v, c, future)?;
-        // Preserve a still-funded intention instead of oscillating between researched offers.
+        // A seller's fair exact ask can be above our cheapest researched basket.
         if let Some(previous) = &self.quote
-            && quotes.contains(previous)
+            && (money(c, previous[0].kind) || money(c, previous[1].kind))
+            && fair(previous, c)
+            && self.spare(v, c, future, previous[0].kind)? >= previous[0].quantity
+            && self.wanted(v, c, future, previous[1].kind)? >= previous[1].quantity
         {
             return Ok(Some(previous.clone()));
         }
+        let quotes = self.quotes(v, c, future)?;
         if quotes.is_empty() {
             tracing::debug!(
                 account = v.session.account,
@@ -648,9 +666,15 @@ impl Market {
             );
             return Ok(None);
         }
-        Ok(Some(
-            quotes[style(&self.name) as usize % quotes.len()].clone(),
-        ))
+        let Some(last) = self.last_unsold_kind else {
+            return Ok(Some(
+                quotes[style(&self.name) as usize % quotes.len()].clone(),
+            ));
+        };
+        Ok(quotes.into_iter().min_by_key(|q| {
+            let kind = merchandise_kind(q, c);
+            (kind <= last, kind)
+        }))
     }
     fn quotes(&self, v: &PlayerView, c: &Content, future: Option<u16>) -> Result<Vec<[Goods; 2]>> {
         let stock = self.stock(v, c, future)?;
@@ -719,7 +743,7 @@ impl Market {
             return Ok(current);
         }
         if let Some(q) = parse_quote(&message.text, c) {
-            Ok(v.map.name == "Nexus"
+            Ok(v.map.template.as_deref() == Some("nexus")
                 && self.incoming.is_none()
                 && self.trade.is_none()
                 && super::settled(v)
@@ -736,7 +760,7 @@ impl Market {
                     .is_some_and(|s| v.elapsed_ms < s.until)
                 && self.quote(v, c, future)?.as_ref() == Some(&q))
         } else {
-            Ok(v.map.name == "Nexus"
+            Ok(v.map.template.as_deref() == Some("nexus")
                 && super::settled(v)
                 && self
                     .quote(v, c, future)?
@@ -830,7 +854,12 @@ impl Market {
         let Some(ad) = ad else {
             return Ok(false);
         };
-        if v.map.name != "Nexus" || self.locked() {
+        if v.map.template.as_deref() != Some("nexus")
+            || self.locked()
+            || peer
+                .account
+                .is_some_and(|a| v.recent_market_peers.contains(&a))
+        {
             return Ok(true);
         }
         let objective = self.quote(v, c, future)?;
@@ -866,6 +895,12 @@ impl Market {
                     name,
                     [q[1].clone(), q[0].clone()],
                 ));
+                tracing::info!(
+                    account = v.session.account,
+                    peer = account,
+                    ?q,
+                    "market funded counterparty matched"
+                );
                 return Ok(true);
             }
         }
@@ -901,8 +936,14 @@ impl Market {
                 .copied()
                 .filter(|k| *k >= 0 && money(c, *k))
                 .collect();
-            let mut funds = None;
+            let mut funds = (self.target.is_none()
+                && saved.contains(&q[1].kind)
+                && self.spare(v, c, future, q[1].kind)? >= q[1].quantity)
+                .then(|| [q[1].clone(), q[0].clone()]);
             for kind in saved {
+                if funds.is_some() {
+                    break;
+                }
                 let quantity = u8::try_from(self.count(v, kind).min(8))?;
                 if let Some(offer) = bounded_quote(&Goods { kind, quantity }, &q[0], c) {
                     funds = Some(offer);
@@ -960,6 +1001,14 @@ impl Market {
         {
             // Owner, 2012: "I have a tier 11 staff in my vault" — the seller fetches it for the buyer.
             tracing::info!(account = v.session.account, peer = peer.account, quote = ?counter, "market fetching vault stock for a buyer");
+            if let Some(account) = peer.account {
+                self.respond(
+                    v,
+                    (peer.id, account, name),
+                    ReplyKind::Fetch(counter.clone()),
+                    c,
+                )?;
+            }
             self.quote = Some(counter.clone());
             self.sought = true;
             self.session_used = false;
@@ -1058,6 +1107,16 @@ impl Market {
             .as_ref()
             .is_some_and(|vault| vault.iter().filter(|k| **k < 0).count() <= 1)
     }
+    fn expire_session(&mut self, v: &PlayerView, c: &Content) {
+        if self.target.is_none()
+            && let Some(q) = self.session.as_ref().and_then(|s| s.unsold_quote.as_ref())
+            && self.quote.as_ref() == Some(q)
+        {
+            self.last_unsold_kind = Some(merchandise_kind(q, c));
+            self.quote = None;
+        }
+        self.end_session(v, "elapsed");
+    }
     fn end_session(&mut self, v: &PlayerView, reason: &str) {
         self.preparing = false;
         if let Some(s) = self.session.take() {
@@ -1124,7 +1183,9 @@ impl Market {
                 journey: None,
                 chat: None,
             };
-            if v.map.name != "Nexus" && v.map.name != "Vault" {
+            if v.map.template.as_deref() != Some("nexus")
+                && v.map.template.as_deref() != Some("vault")
+            {
                 d.journey = Some(Journey::Nexus);
                 return Ok(Some(d));
             }
@@ -1142,7 +1203,7 @@ impl Market {
                 .count();
             let free = v.character.items.iter().skip(4).filter(|k| **k < 0).count();
             let bank = carried < own || free + own < needed;
-            if v.map.name == "Vault" {
+            if v.map.template.as_deref() == Some("vault") {
                 let take = (carried < own).then_some(b.terms.goods[side].kind);
                 let Some(chest) = Self::chest(v, take) else {
                     return Ok(Some(d));
@@ -1260,7 +1321,7 @@ impl Market {
             if self.quote.is_none() {
                 self.preparing = false;
             }
-            if !matches!(v.map.name.as_str(), "Nexus" | "Vault") {
+            if !matches!(v.map.template.as_deref(), Some("nexus") | Some("vault")) {
                 if matches!(
                     self.resources(v, c, future)?.map(|p| p.state),
                     Some(AcquisitionState::Funded { .. })
@@ -1278,7 +1339,7 @@ impl Market {
                 return Ok(None);
             }
             // A memory can justify inspection, never a funded quote. At most one refresh per outing.
-            if v.map.name == "Nexus"
+            if v.map.template.as_deref() == Some("nexus")
                 && self.quote.is_none()
                 && !self.vault_refreshed
                 && self
@@ -1302,7 +1363,7 @@ impl Market {
                 }));
             }
         }
-        if v.map.name == "Vault"
+        if v.map.template.as_deref() == Some("vault")
             && let Some(q) = self.quote.clone()
         {
             let mut d = Decision {
@@ -1321,12 +1382,9 @@ impl Market {
                 .filter(|k| **k == q[0].kind)
                 .count();
             let free = v.character.items.iter().skip(4).filter(|k| **k < 0).count();
-            // Personal keeps must travel too: the live chest is no longer funding evidence in Nexus.
-            let keep = if self.target.is_some() {
-                Self::keep(v, c, future, q[0].kind)?
-            } else {
-                0
-            };
+            // The buyer can only spend surplus that will remain verifiable after leaving the Vault.
+            let keep = Self::keep(v, c, future, q[0].kind)?;
+            let required = keep + usize::from(q[0].quantity);
             let carried_surplus = carried.saturating_sub(keep);
             let need_stock = carried_surplus < usize::from(q[0].quantity);
             let need_space = (need_stock && free == 0)
@@ -1335,7 +1393,9 @@ impl Market {
             else {
                 return Ok(Some(d));
             };
-            let transfer = if keep + usize::from(q[0].quantity) > v.character.items.len() - 4 {
+            let transfer = if required > v.character.items.len() - 4
+                || Self::verified_count(v, q[0].kind) < required
+            {
                 None
             } else if need_space {
                 chest
@@ -1408,7 +1468,7 @@ impl Market {
             }
             return Ok(Some(d));
         }
-        if v.map.name != "Nexus" {
+        if v.map.template.as_deref() != Some("nexus") {
             return Ok(None);
         }
         let mut d = Decision {
@@ -1431,7 +1491,7 @@ impl Market {
                 .as_ref()
                 .is_some_and(|s| v.elapsed_ms >= s.until)
         {
-            self.end_session(v, "elapsed");
+            self.expire_session(v, c);
             return Ok(None);
         }
         let Some(quote) = self.quote(v, c, future)? else {
@@ -1442,7 +1502,7 @@ impl Market {
         if self.session.is_none() && !self.preparing {
             self.session_used = true;
             let purposeful = self.target.is_some();
-            let admitted = purposeful || self.trader || self.sought || rng.gen_ratio(1, 5);
+            let admitted = purposeful || self.trader || self.sought || rng.gen_ratio(1, 2);
             let sought = std::mem::take(&mut self.sought);
             tracing::info!(
                 account = v.session.account,
@@ -1450,7 +1510,7 @@ impl Market {
                 probability = if purposeful || self.trader || sought {
                     1.0
                 } else {
-                    0.2
+                    0.5
                 },
                 reason = if purposeful {
                     "affordable_goal_exchange"
@@ -1491,6 +1551,7 @@ impl Market {
                     .context("market session deadline overflow")?,
                 next_move: v.elapsed_ms + 10_000,
                 destination: None,
+                unsold_quote: None,
             });
             tracing::info!(account=v.session.account,elapsed_ms=v.elapsed_ms,duration_ms,session=?self.session,?quote,values=%serde_json::to_string(&quote.each_ref().map(|g| c.item_values.get(g.kind)))?,"market intentional session started");
         }
@@ -1527,7 +1588,7 @@ impl Market {
             return Ok(None);
         };
         if v.elapsed_ms >= s.until {
-            self.end_session(v, "elapsed");
+            self.expire_session(v, c);
             return Ok(None);
         }
         if v.position.distance(center(s.anchor)) > 1.5 {
@@ -1551,7 +1612,14 @@ impl Market {
             .destination
             .map(center)
             .filter(|p| v.position.distance(*p) > 0.2 && grid.segment(v.position, *p));
-        if v.elapsed_ms >= self.next_ad && self.outgoing.is_none() {
+        let ad_interval = 6_000 + u64::from(style(&self.name) % 7) * 1_000;
+        if self.outgoing.is_none()
+            && self.last_queued_ad.as_ref().is_none_or(|(terms, at)| {
+                // Leave room for other chat without delaying a new offer.
+                let repeat = if terms == &quote { 3 } else { 1 };
+                v.elapsed_ms >= at + repeat * ad_interval
+            })
+        {
             let ad = format!(
                 "wts {} for {}",
                 goods_text(&quote[0], c)?,
@@ -1561,8 +1629,9 @@ impl Market {
                 parse_quote(&ad, c).as_ref() == Some(&quote),
                 "unresolvable market quote: {ad}"
             );
+            s.unsold_quote = Some(quote.clone());
             self.queue(ad, Channel::Local);
-            self.next_ad = v.elapsed_ms + 6_000 + u64::from(style(&self.name) % 7) * 1_000;
+            self.last_queued_ad = Some((quote, v.elapsed_ms));
         }
         Ok(Some(d))
     }
@@ -1646,8 +1715,20 @@ impl Market {
     }
 }
 pub(in crate::bots) const SPEED: i32 = 0xa21;
-const LIFE: i32 = 0xae9;
 const LIFE_GEAR_TIER: u8 = 10;
+/// Holiday collectible nicknames as 2012 traders typed them.
+const NICKNAMES: [(&str, &str); 6] = [
+    ("Chicken Leg of Doom", "chicken leg"),
+    ("Anatis Staff", "anatis"),
+    ("America Ring", "usa ring"),
+    ("Gold Medal", "gold medal"),
+    ("Silver Medal", "silver medal"),
+    ("Bronze Medal", "bronze medal"),
+];
+/// A bot keeps one of each Oryx keepsake it collects (about one kind per bot) and sells the rest for potions.
+fn collector(v: &PlayerView, kind: i32) -> bool {
+    (v.session.account ^ kind).rem_euclid(6) == 0
+}
 fn style(name: &str) -> u32 {
     name.bytes()
         .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)))
@@ -1664,6 +1745,28 @@ fn fair(q: &[Goods; 2], c: &Content) -> bool {
         Ok(true)
     )
 }
+/// A peer WINDOW pays for `want` with at least the asked goods (any extras must be money), or with
+/// one money kind whose lowest value covers the highest value `want` could have. Other mixed
+/// baskets stay unpriced.
+pub(crate) fn pays(c: &Content, want: &Goods, items: &[i32], offer: &[bool; 12]) -> bool {
+    let paid: Vec<i32> = (4..12).filter(|i| offer[*i]).map(|i| items[i]).collect();
+    if offer[..4].contains(&true) || paid.is_empty() {
+        return false;
+    }
+    let asked = paid.iter().filter(|k| **k == want.kind).count() as u64;
+    if asked >= u64::from(want.quantity) {
+        return paid.iter().all(|k| *k == want.kind || money(c, *k));
+    }
+    if paid.iter().any(|k| *k != paid[0]) {
+        return false;
+    }
+    let count = paid.len() as u64;
+    money(c, paid[0])
+        && matches!(
+            (c.item_values.quote_range(paid[0]), c.item_values.quote_range(want.kind)),
+            (Ok(p), Ok(w)) if p.min * count >= w.max * u64::from(want.quantity)
+        )
+}
 /// What 2012 traders paid with: permanent stat potions, plus Paramount Defense rings, Resurrection
 /// amulets and Wine Cellar Incantations, the only gear quoted like money in the trade footage.
 fn money(c: &Content, kind: i32) -> bool {
@@ -1671,6 +1774,9 @@ fn money(c: &Content, kind: i32) -> bool {
         || c.objects
             .get(&(kind as u16))
             .is_some_and(|o| o.stat_increase.is_some())
+}
+fn merchandise_kind(q: &[Goods; 2], c: &Content) -> i32 {
+    q[usize::from(money(c, q[0].kind))].kind
 }
 fn bounded_quote(give: &Goods, want: &Goods, c: &Content) -> Option<[Goods; 2]> {
     // Nobody offered ordinary gear as payment for other gear.
@@ -1705,7 +1811,13 @@ pub(in crate::bots) fn goods_text(g: &Goods, c: &Content) -> Result<String> {
         LIFE => "life",
         0xad3 => "dhide",
         0xaf9 => "hydra",
-        _ => &c.get(u16::try_from(g.kind)?)?.name,
+        _ => {
+            let name = &c.get(u16::try_from(g.kind)?)?.name;
+            NICKNAMES
+                .iter()
+                .find(|(full, _)| full == name)
+                .map_or(name.as_str(), |(_, nick)| nick)
+        }
     };
     Ok(format!("{} {name}", g.quantity))
 }
@@ -1730,6 +1842,10 @@ pub(in crate::bots) fn parse_goods(s: &str, c: &Content) -> Option<Goods> {
     if !(1..=8).contains(&quantity) {
         return None;
     }
+    let name = NICKNAMES
+        .iter()
+        .find(|(_, nick)| *nick == name)
+        .map_or(name, |(full, _)| full);
     let kind = match name {
         "spd" | "speed" => SPEED,
         "def" | "defense" => DEFENSE,
@@ -1737,10 +1853,18 @@ pub(in crate::bots) fn parse_goods(s: &str, c: &Content) -> Option<Goods> {
         "dhide" => 0xad3,
         "hydra" => 0xaf9,
         _ => {
-            let mut items = c
-                .objects
-                .values()
-                .filter(|o| o.class == "Equipment" && o.name.eq_ignore_ascii_case(name));
+            // Live: "buying t4 scepter" went unanswered; 2012 players named gear by tier and type.
+            let tiered = name
+                .strip_prefix('t')
+                .and_then(|s| s.split_once(' '))
+                .and_then(|(tier, kind)| Some((tier.parse().ok()?, slot_type(kind)?)));
+            let mut items = c.objects.values().filter(|o| {
+                o.class == "Equipment"
+                    && match tiered {
+                        Some((tier, slot)) => o.tier == Some(tier) && o.slot_type == slot,
+                        None => o.name.eq_ignore_ascii_case(name),
+                    }
+            });
             let kind = i32::from(items.next()?.kind);
             if items.next().is_some() {
                 return None;
@@ -1749,6 +1873,33 @@ pub(in crate::bots) fn parse_goods(s: &str, c: &Content) -> Option<Goods> {
         }
     };
     Some(Goods { kind, quantity })
+}
+
+fn slot_type(word: &str) -> Option<i32> {
+    Some(match word.strip_suffix('s').unwrap_or(word) {
+        "sword" => 1,
+        "dagger" | "dirk" => 2,
+        "bow" => 3,
+        "tome" => 4,
+        "shield" => 5,
+        "leather" | "hide" => 6,
+        "heavy" | "mail" => 7,
+        "wand" => 8,
+        "spell" => 11,
+        "seal" => 12,
+        "cloak" => 13,
+        "robe" => 14,
+        "quiver" => 15,
+        "helm" => 16,
+        "staff" | "stave" => 17,
+        "poison" => 18,
+        "skull" => 19,
+        "trap" => 20,
+        "orb" => 21,
+        "prism" => 22,
+        "scepter" | "scep" => 23,
+        _ => return None,
+    })
 }
 
 pub(in crate::bots) fn counter_body(text: &str) -> Option<&str> {
@@ -1880,6 +2031,7 @@ mod current_message_tests {
             until: v.elapsed_ms + 60000,
             next_move: 0,
             destination: None,
+            unsold_quote: None,
         });
         let q = market.quote(&v, &app.content, None).unwrap().unwrap();
         let message = Message {

@@ -6,7 +6,7 @@ async fn fixture() -> (
     [i32; 2],
     Vec<mpsc::Receiver<Packet>>,
 ) {
-    let content = Arc::new(Content::load(std::path::Path::new("data")).unwrap());
+    let content = Arc::new(crate::world::test_content());
     let store = crate::store::Store::open(std::path::Path::new(":memory:"), &content).unwrap();
     let map = Arc::new(Map::load(std::path::Path::new("data/tutorial.wmap"), &content).unwrap());
     let mut world = World::new(content, map).unwrap();
@@ -27,7 +27,6 @@ async fn fixture() -> (
         }
         let (packets, mut inbox) = mpsc::channel(64);
         let output = Some(Output {
-            trace: None,
             packets,
             lost: lost.clone(),
         });
@@ -216,8 +215,11 @@ async fn death_chat_is_world_wide_once_and_only_after_successful_persistence() {
         assert!(store.fame(ch.account, ch.id).await.is_ok());
         world.finish_death(victim).unwrap();
         assert_eq!(victim_inbox.try_recv().unwrap().id, wire::TEXT);
-        assert_eq!(victim_inbox.try_recv().unwrap().id, 41);
+        assert_eq!(victim_inbox.try_recv().unwrap().id, wire::DAMAGE);
+        assert_eq!(victim_inbox.try_recv().unwrap().id, wire::DEATH);
         assert!(victim_inbox.try_recv().is_err());
+        assert!(world.players[&witness].known.contains(&victim));
+        assert_eq!(inbox.len(), 1);
         assert_eq!(
             messages(&mut inbox),
             ["Victim died at level 1, killed by Medusa"]
@@ -226,5 +228,54 @@ async fn death_chat_is_world_wide_once_and_only_after_successful_persistence() {
         assert!(world.players[&witness].character.alive);
         assert!(world.finish_death(victim).is_err());
         assert!(messages(&mut inbox).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn committed_player_death_sends_lethal_damage_to_nearby_observer_and_victim() {
+    let (mut world, store, [victim, witness], inboxes) = fixture().await;
+    let [mut own, mut observer]: [_; 2] = inboxes.try_into().unwrap();
+    let pos = world.players[&victim].pos;
+    world.players.get_mut(&witness).unwrap().pos = pos;
+    assert!(world.players[&witness].known.contains(&victim));
+    world.uses_breath = Some(7.25);
+    world.now = 150;
+    let p = world.players.get_mut(&victim).unwrap();
+    p.oxygen = 0;
+    p.character.hp = 10;
+    world.breath_step();
+    let (_, ch, killer) = world.pending_deaths().pop().unwrap();
+    assert!(own.try_recv().is_err());
+    assert!(observer.try_recv().is_err());
+    world
+        .committed(victim, store.death(ch, killer).await)
+        .unwrap();
+    world.finish_death(victim).unwrap();
+
+    for inbox in [&mut own, &mut observer] {
+        assert_eq!(inbox.try_recv().unwrap().id, wire::TEXT);
+        let packet = inbox.try_recv().unwrap();
+        assert_eq!(packet.id, 47);
+        let mut body = wire::Reader::new(&packet.body);
+        assert_eq!(body.i32().unwrap(), victim);
+        assert_eq!(body.u8().unwrap(), 0); // effects
+        assert_eq!(body.i16().unwrap(), 0); // damage amount
+        assert_eq!(body.u8().unwrap(), 1); // kill flag
+        assert_eq!(body.u8().unwrap(), 0); // bullet ID
+        assert_eq!(body.i32().unwrap(), 0); // source ID
+        body.done().unwrap();
+    }
+    assert_eq!(own.try_recv().unwrap().id, wire::DEATH);
+    assert!(own.try_recv().is_err());
+    assert!(observer.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn broadcasts_reach_bots_but_count_only_humans() {
+    let (mut world, _store, [_, bot], mut inboxes) = fixture().await;
+    world.players.get_mut(&bot).unwrap().controller = Controller::Autonomous;
+    assert_eq!(world.broadcast_text("", "Restarting soon"), 1);
+    for inbox in &mut inboxes {
+        assert_eq!(messages(inbox), ["Restarting soon"]);
     }
 }

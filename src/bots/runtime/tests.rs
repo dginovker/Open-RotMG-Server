@@ -65,6 +65,80 @@ pub(in crate::bots) async fn actor_in(
 }
 
 #[tokio::test]
+async fn closed_dungeon_realm_exit_is_excluded_after_transfer_rejection() {
+    let (dir, app) = server::test_app();
+    app.world.clock.set_paused(true);
+    let dungeon = app
+        .world
+        .directory(|d| {
+            d.instance(
+                "snake-pit",
+                None,
+                Some(crate::world::DungeonReturn::Realm {
+                    origin: 1,
+                    latest_realm: std::sync::Arc::new(1.into()),
+                }),
+            )
+        })
+        .await
+        .unwrap();
+    let (_owner, id, _output, mut brain) =
+        actor_in(&app, "closed-realm-exit", "Trader", [-1; 8], dungeon).await;
+    let (exit, nexus) = app
+        .world
+        .directory(move |d| {
+            d.worlds
+                .get_mut(&1)
+                .unwrap()
+                .set_admission_open_for_test(false);
+            let w = d.worlds.get_mut(&dungeon).unwrap();
+            let pos = w.players[&id].pos;
+            let exit = w.spawn_exit(0x704, pos)?;
+            let nexus = w.spawn_exit(0x71d, pos)?;
+            let (a, b) = (w.entities[&exit].pos, w.entities[&nexus].pos);
+            w.players.get_mut(&id).unwrap().pos = Pos {
+                x: (a.x + b.x) * 0.5,
+                y: (a.y + b.y) * 0.5,
+            };
+            w.updates(id, true)?;
+            Ok((exit, nexus))
+        })
+        .await
+        .unwrap();
+    let mut view = app.world.player_view(id).await.unwrap();
+    brain.goal = Goal::Portal(exit);
+    let first = brain.decide(&view, &app.content).unwrap();
+    assert!(matches!(first.journey, Some(Journey::Portal(id)) if id == exit));
+    let error = reserve_journey_transfer(&app, &mut brain, &view, Some(exit))
+        .await
+        .err()
+        .expect("the closed Realm should reject the dungeon exit");
+    assert!(
+        error.to_string().contains("has closed. Use Nexus"),
+        "{error:#}"
+    );
+
+    for ticks in [brain.profile.reaction, 99 - brain.profile.reaction] {
+        view.tick += ticks;
+        view.time_ms += 50 * ticks;
+        view.elapsed_ms += 50 * ticks;
+        let next = brain.decide(&view, &app.content).unwrap();
+        assert!(matches!(next.journey, Some(Journey::Portal(id)) if id == nexus));
+    }
+    let (destination, ..) = reserve_journey_transfer(&app, &mut brain, &view, Some(nexus))
+        .await
+        .unwrap();
+    assert_eq!(destination, -2);
+    lifecycle::finalize(&app, id, CloseReason::Controller)
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn drain_waits_for_accepted_bot_reentry_after_source_save() {
     let (dir, app) = server::test_app();
     app.world.clock.set_paused(true);
@@ -87,7 +161,7 @@ async fn drain_waits_for_accepted_bot_reentry_after_source_save() {
         .unwrap();
     lifecycle::finalize_transfer(&app, id, reservation)
         .unwrap()
-        .wait()
+        .wait_transfer()
         .await
         .unwrap();
     let saved = app.store.load(account, character).await.unwrap();

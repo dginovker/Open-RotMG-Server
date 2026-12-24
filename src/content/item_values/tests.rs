@@ -58,7 +58,7 @@ fn researched_ranges_keep_source_and_do_not_promote_video_or_quarantines() {
         values.get(2878).unwrap().range.is_some(),
         "historical currency is distinct from safe native inventory"
     );
-    assert_eq!(values.kinds().count(), 137);
+    assert_eq!(values.kinds().count(), 141);
     assert!(
         values
             .kinds()

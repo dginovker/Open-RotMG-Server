@@ -1,6 +1,4 @@
 use serde_json::{Value, json};
-mod trace;
-pub use trace::{Trace, policy as trace_policy};
 
 #[derive(Default)]
 pub struct MotionWindow {
@@ -37,8 +35,12 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub(crate) fn run_id() -> &'static str {
+    static RUN: OnceLock<String> = OnceLock::new();
+    RUN.get_or_init(|| format!("{:032x}", rand::random::<u128>()))
+}
+
 struct Stream {
-    run: String,
     sequence: u64,
     started: Instant,
     second: u64,
@@ -49,7 +51,6 @@ struct Stream {
 impl Stream {
     fn new() -> Self {
         Self {
-            run: format!("{:032x}", rand::random::<u128>()),
             sequence: 0,
             started: Instant::now(),
             second: 0,
@@ -118,7 +119,14 @@ impl CombatBuffer {
     }
 }
 static COMBAT: OnceLock<Mutex<CombatBuffer>> = OnceLock::new();
+#[cfg(test)]
+thread_local! {
+    // Tests run one per thread, so a thread-local copy isolates facts from the shared batch.
+    pub static CAPTURED: std::cell::RefCell<Vec<Value>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 pub fn combat(data: Value) {
+    #[cfg(test)]
+    CAPTURED.with(|c| c.borrow_mut().push(data.clone()));
     COMBAT
         .get_or_init(|| Mutex::new(CombatBuffer::default()))
         .lock()
@@ -151,7 +159,7 @@ fn emit(kind: &str, data: Value) {
     if !stream.admit(second) {
         return;
     }
-    let record = json!({"schema":2,"run":stream.run,"sequence":stream.sequence,"producer_dropped":stream.dropped,
+    let record = json!({"schema":2,"run":run_id(),"sequence":stream.sequence,"producer_dropped":stream.dropped,
         "pid":std::process::id(),"unix_ms":SystemTime::now().duration_since(UNIX_EPOCH).expect("clock before epoch").as_millis(),
         "elapsed_us":stream.started.elapsed().as_micros(),"kind":kind,"data":data}).to_string();
     if !stream.admit_payload(record.len()) {

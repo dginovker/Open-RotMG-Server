@@ -112,13 +112,19 @@ game.openrotmg.org {
         root * /opt/openrotmg/site
         file_server
     }
-    @backend path /game /client.swf /legacy-api/* /vendor/* /sfx/* /health /api/* /realmdex/stats
+    @backend path /game /client.swf /legacy-api/* /vendor/* /sfx/* /health /api/* /realmdex/stats /crossdomain.xml
     handle @backend {
         reverse_proxy 127.0.0.1:18923 {
             header_up X-Forwarded-For {http.request.remote.host}
         }
     }
     handle {
+        # API calls only accept the openrotmg.org origin, so pages opened here could not log in; CCTV is bound to this origin.
+        @stray_page {
+            header Sec-Fetch-Dest document
+            not path /cctv /cctv/*
+        }
+        redir @stray_page https://openrotmg.org{uri} 308
         root * /opt/openrotmg/site
         file_server
     }

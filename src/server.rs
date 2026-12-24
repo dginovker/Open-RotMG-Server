@@ -16,7 +16,10 @@ use crate::{
     crypto::Keys,
     store::{InventoryWrite, Store, xml_escape},
     wire::{self, Codec, Packet, Reader, Writer},
-    world::{Action, Handle, InventoryPlan, Pos, Slot, TradeAction, TradePlan, World},
+    world::{
+        Action, DepartureOutcome, Handle, InventoryCommand, InventoryPlan, PendingDeath, Pos, Slot,
+        TradeAction, TradePlan, World,
+    },
 };
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
@@ -90,6 +93,8 @@ pub(crate) mod diagnostics;
 mod gold;
 mod guilds;
 mod hiscores;
+pub mod moderation;
+mod native;
 pub(crate) mod testing;
 mod updates;
 use account_actions::{
@@ -116,12 +121,14 @@ pub struct App {
     pub content: Arc<Content>,
     pub swf: Arc<Vec<u8>>,
     pub origin: String,
+    pub native: Option<crate::config::Native>,
     pub bot_view_origin: Option<String>,
     pub sfx: PathBuf,
     pub max_players: usize,
     pub behind_proxy: bool,
     pub shore_bots: bool,
     pub bot_population: usize,
+    pub bot_veterans: usize,
     pub bot_session_seconds: [u64; 2],
     pub dialogue: Option<Arc<crate::bots::dialogue::Service>>,
     pub society: Arc<Mutex<crate::bots::adventures::Society>>,
@@ -131,6 +138,7 @@ pub struct App {
     pub connections: Arc<tokio::sync::Semaphore>,
     pub control: Option<String>,
     pub discord_link_token: Option<String>,
+    pub moderation: Option<Arc<moderation::Moderation>>,
     pub email: Option<Arc<email::Service>>,
     pub(crate) browser_links: Arc<browser_link::Service>,
     pub owners: Arc<Mutex<BTreeMap<i32, lifecycle::Claim>>>,
@@ -207,6 +215,16 @@ fn limited() -> Response {
     )
         .into_response()
 }
+async fn native_chars(
+    state: State<App>,
+    peer: ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(mut query): Query<HashMap<String, String>>,
+    form: Form<HashMap<String, String>>,
+) -> Response {
+    query.insert("native".into(), "1".into());
+    chars(state, peer, headers, Query(query), form).await
+}
 async fn chars(
     State(a): State<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -234,7 +252,17 @@ async fn chars(
             browser.authenticate(a.store.browser_identity(account.id).await?);
         }
         let news = a.store.news(account.id, &a.origin).await?;
-        let xml = account.xml(&news, a.server_usage()?);
+        let mut xml = account.xml(&news, a.server_usage()?);
+        if query.get("native").is_some_and(|value| value == "1") {
+            let native = a
+                .native
+                .as_ref()
+                .context("native game connections are not enabled")?;
+            xml = xml.replace(
+                "<DNS>127.0.0.1</DNS>",
+                &format!("<DNS>{}</DNS>", xml_escape(&native.host)),
+            );
+        }
         Ok((xml, browser.and_then(|b| b.cookie)))
     }
     .await;
@@ -565,6 +593,49 @@ async fn swf(State(a): State<App>) -> Response {
     )
         .into_response()
 }
+async fn discord_realm_liches(
+    State(a): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(response) = hiscores::private_denial(&a, peer, &headers) {
+        return response;
+    }
+    hiscores::json_result(
+        a.world
+            .directory(|d| Ok(d.realm_liches()))
+            .await
+            .map(|realms| serde_json::json!({"epoch": crate::audit::run_id(), "realms": realms})),
+    )
+}
+
+async fn discord_realm_events(
+    State(a): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(response) = hiscores::private_denial(&a, peer, &headers) {
+        return response;
+    }
+    hiscores::json_result(
+        a.world
+            .directory(|d| d.realm_events())
+            .await
+            .map(|events| serde_json::json!({"epoch": crate::audit::run_id(), "events": events})),
+    )
+}
+
+async fn discord_deaths(
+    State(a): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(response) = hiscores::private_denial(&a, peer, &headers) {
+        return response;
+    }
+    hiscores::json_result(a.store.discord_deaths())
+}
+
 async fn critical_incident(
     State(a): State<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -599,6 +670,12 @@ async fn health(State(a): State<App>) -> Response {
     match a.world.directory(move |d| Ok(d.health(started))).await {
         Ok(mut v) => {
             v["bot_dialogue"] = crate::bots::dialogue::health(a.dialogue.as_deref());
+            v["client_load_failures"] = a.diagnostics.client_load_failures().into();
+            v["native_game"] = a
+                .native
+                .as_ref()
+                .map(|native| serde_json::json!({"host":native.host,"port":2050}))
+                .into();
             Json(v).into_response()
         }
         Err(e) => (StatusCode::SERVICE_UNAVAILABLE, error(e)).into_response(),
@@ -698,11 +775,51 @@ fn slot(r: &mut Reader<'_>) -> Result<Slot> {
     })
 }
 async fn persist(a: &App, plan: InventoryPlan) -> Result<()> {
+    let event = plan.event_id().to_owned();
+    tokio::time::timeout(std::time::Duration::from_secs(10),persist_inventory_event(a,plan)).await.with_context(||format!("inventory event {event} deadline unresolved; original reservation and plan retained, no refund/replay"))?
+}
+async fn persist_inventory_event(a: &App, plan: InventoryPlan) -> Result<()> {
+    lifecycle::stage(Stage::Reservation);
+    let plan = a.world.directory(move |d| d.stage_unlock(plan)).await?;
+    let retained = plan.clone();
+    let event = a
+        .world
+        .directory(move |d| d.retain_inventory_event(retained))
+        .await?;
+    persist_journaled_inventory(a, plan, event).await
+}
+async fn persist_journaled_inventory(
+    a: &App,
+    plan: InventoryPlan,
+    event: crate::store::world_events::Event,
+) -> Result<()> {
     lifecycle::stage(Stage::Store);
-    if let Some(purchase) = &plan.vault_purchase {
-        let _gold = a.gold_updates.lock().await;
-        let result = a
-            .store
+    a.store.prepare_world_event(event.clone()).await?;
+    let existing = a
+        .store
+        .world_event(event.id.clone())
+        .await?
+        .context("prepared inventory event disappeared")?;
+    if matches!(existing.status, 1 | 2) {
+        return publish_committed_inventory(
+            a,
+            event,
+            existing
+                .result
+                .context("committed inventory receipt absent")?,
+            plan.collected.as_ref().map(|_| plan.account),
+        )
+        .await;
+    }
+    let store = a.store.for_world_event(event.clone())?;
+    let _gold = if plan.vault_purchase.is_some() || plan.purchase.is_some() {
+        Some(a.gold_updates.lock().await)
+    } else {
+        None
+    };
+    let collector = plan.collected.as_ref().map(|_| plan.account);
+    let result = if let Some(purchase) = &plan.vault_purchase {
+        store
             .purchase_vault(
                 InventoryWrite {
                     id: plan.character,
@@ -712,19 +829,10 @@ async fn persist(a: &App, plan: InventoryPlan) -> Result<()> {
                 },
                 purchase.chest,
             )
-            .await;
-        lifecycle::stage(Stage::Publication);
-        a.world
-            .for_player(plan.player)
-            .call(move |w| w.finish_vault_purchase(plan, result))
-            .await?;
-        lifecycle::stage(Stage::Settled);
-        return Ok(());
-    }
-    if let Some((_, purchase)) = &plan.purchase {
-        let _gold = a.gold_updates.lock().await;
-        let result = a
-            .store
+            .await
+            .map(|_| ())
+    } else if let Some((_, purchase)) = &plan.purchase {
+        store
             .purchase(
                 InventoryWrite {
                     id: plan.character,
@@ -734,21 +842,10 @@ async fn persist(a: &App, plan: InventoryPlan) -> Result<()> {
                 },
                 purchase.clone(),
             )
-            .await;
-        lifecycle::stage(Stage::Publication);
-        a.world
-            .for_player(plan.player)
-            .call(move |w| w.finish_purchase(plan, result))
-            .await?;
-        lifecycle::stage(Stage::Settled);
-        return Ok(());
-    }
-    lifecycle::stage(Stage::Reservation);
-    let plan = a.world.directory(move |d| d.stage_unlock(plan)).await?;
-    lifecycle::stage(Stage::Store);
-    let collector = plan.collected.as_ref().map(|_| plan.account);
-    let result = if let Some(pet) = plan.companion.as_ref().filter(|pet| pet.permanent) {
-        a.store
+            .await
+            .map(|_| ())
+    } else if let Some(pet) = plan.companion.as_ref().filter(|pet| pet.permanent) {
+        store
             .select_companion(
                 InventoryWrite {
                     id: plan.character,
@@ -762,8 +859,9 @@ async fn persist(a: &App, plan: InventoryPlan) -> Result<()> {
                 a.content.clone(),
             )
             .await
+            .map(|_| ())
     } else if let Some(slot) = plan.xp_boost {
-        a.store
+        store
             .consume_xp_booster(
                 InventoryWrite {
                     id: plan.character,
@@ -775,6 +873,7 @@ async fn persist(a: &App, plan: InventoryPlan) -> Result<()> {
                 plan.vaults.clone(),
             )
             .await
+            .map(|_| ())
     } else if let Some((slot, tex1, tex2)) = plan.appearance {
         let write = InventoryWrite {
             id: plan.character,
@@ -784,7 +883,7 @@ async fn persist(a: &App, plan: InventoryPlan) -> Result<()> {
         };
         let kind = u16::try_from(slot.kind)?;
         if slot.object == plan.player {
-            a.store
+            store
                 .consume_dye(write, slot.slot, kind, [tex1, tex2])
                 .await
         } else {
@@ -795,12 +894,13 @@ async fn persist(a: &App, plan: InventoryPlan) -> Result<()> {
                 .call(move |w| w.validate_ground_dye(&reserved))
                 .await
             {
-                Ok(()) => a.store.consume_ground_dye(write, kind, [tex1, tex2]).await,
+                Ok(()) => store.consume_ground_dye(write, kind, [tex1, tex2]).await,
                 Err(error) => Err(error),
             }
         }
+        .map(|_| ())
     } else if let Some((snapshot, slot, index, amount)) = &plan.stat_growth {
-        a.store
+        store
             .consume_stat(
                 snapshot.clone(),
                 (slot.object == plan.player).then_some(slot.slot),
@@ -809,6 +909,7 @@ async fn persist(a: &App, plan: InventoryPlan) -> Result<()> {
                 plan.vaults.clone(),
             )
             .await
+            .map(|_| ())
     } else if let Some(source) = plan.potion {
         ensure!(
             source.object == plan.player
@@ -817,7 +918,7 @@ async fn persist(a: &App, plan: InventoryPlan) -> Result<()> {
                 && plan.collected.is_none(),
             "inventory potion source must be the consuming actor"
         );
-        a.store
+        store
             .consume_inventory_potion(
                 InventoryWrite {
                     id: plan.character,
@@ -829,8 +930,9 @@ async fn persist(a: &App, plan: InventoryPlan) -> Result<()> {
                 u16::try_from(source.kind)?,
             )
             .await
+            .map(|_| ())
     } else {
-        a.store
+        store
             .exchange_collected(
                 vec![InventoryWrite {
                     id: plan.character,
@@ -842,15 +944,53 @@ async fn persist(a: &App, plan: InventoryPlan) -> Result<()> {
                 plan.collected.clone(),
             )
             .await
-            .and_then(|mut revisions| {
-                revisions
-                    .pop()
-                    .context("inventory commit returned no revision")
-            })
+            .map(|_| ())
     };
+    let record = a
+        .store
+        .world_event(event.id.clone())
+        .await?
+        .context("inventory operation journal disappeared; full plan retained")?;
+    if !matches!(record.status, 1 | 2) {
+        return Err(result
+            .err()
+            .context("native inventory returned without committing its journal")?
+            .context(format!(
+                "inventory event {} pending; full original plan retained, no refund or publication",
+                event.id
+            )));
+    }
+    if let Err(error) = result {
+        tracing::warn!(event=%event.id,error=%format_args!("{error:#}"),"inventory reply failed; exact committed journal outcome recovered without replay");
+    }
+    publish_committed_inventory(
+        a,
+        event,
+        record.result.context("committed inventory result absent")?,
+        collector,
+    )
+    .await
+}
+async fn publish_committed_inventory(
+    a: &App,
+    event: crate::store::world_events::Event,
+    outcome: serde_json::Value,
+    collector: Option<i32>,
+) -> Result<()> {
     lifecycle::stage(Stage::Publication);
+    let publish = event.clone();
+    let late = a
+        .world
+        .directory(move |d| d.publish_inventory_event(&publish, &outcome))
+        .await?;
+    if let Some((deadline, at)) = late {
+        a.store
+            .record_late_inventory_publication(event.clone(), deadline, at)
+            .await?;
+    }
+    a.store.publish_world_event(event.clone()).await?;
     a.world
-        .directory(move |d| d.finish_inventory(plan, result))
+        .directory(move |d| d.forget_inventory_event(&event.id))
         .await?;
     if let Some(account) = collector {
         gold::sync(a, account).await?;
@@ -910,10 +1050,13 @@ where
 
 enum CreditStep {
     Done,
+    Held,
     Waiting(std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>),
     Progress(Box<(lifecycle::Operation, i32, crate::store::Character)>),
 }
-async fn settle_giver_credits(a: &App, id: i32) -> Result<()> {
+/// Returns false while a staged terminal holds a recipient's progress: its journal receipt, published by a later
+/// persistence tick, settles that credit, so the giver must not wait for it inside the tick.
+async fn settle_giver_credits(a: &App, id: i32) -> Result<bool> {
     let account = a
         .world
         .for_player(id)
@@ -952,6 +1095,14 @@ async fn settle_giver_credits(a: &App, id: i32) -> Result<()> {
                     let Some((scope, recipient, account)) = recipients.first().copied() else {
                         return Ok(CreditStep::Done);
                     };
+                    if d.worlds[&scope].progress_held_by_terminal(recipient)? {
+                        tracing::debug!(
+                            giver = id,
+                            recipient,
+                            "causal credit awaits staged terminal receipt"
+                        );
+                        return Ok(CreditStep::Held);
+                    }
                     match lifecycle::reserve_credit_recipient(&app, giver, (account, recipient))? {
                         lifecycle::CreditAdmission::Waiting(wait) => Ok(CreditStep::Waiting(wait)),
                         lifecycle::CreditAdmission::Reserved(guard) => {
@@ -973,7 +1124,8 @@ async fn settle_giver_credits(a: &App, id: i32) -> Result<()> {
                 })
                 .await?;
             match step {
-                CreditStep::Done => return Ok(()),
+                CreditStep::Done => return Ok(true),
+                CreditStep::Held => return Ok(false),
                 CreditStep::Waiting(wait) => wait.await,
                 CreditStep::Progress(progress) => {
                     let (guard, recipient, snapshot) = *progress;
@@ -1037,12 +1189,13 @@ async fn persist_progress_inner(a: &App, id: i32, snapshot: crate::store::Charac
     Ok(())
 }
 
-async fn persist_death_inner(
-    a: &App,
-    id: i32,
-    ch: crate::store::Character,
-    killer: String,
-) -> Result<()> {
+async fn persist_death_inner(a: &App, death: PendingDeath) -> Result<()> {
+    let PendingDeath {
+        player: id,
+        character: ch,
+        killer,
+        feed_damage,
+    } = death;
     lifecycle::stage(Stage::Store);
     // Only worn amulets bypass death/grave/Fame, not backpack copies: https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/realm/entities/player/Player.cs#L439-L466
     let slot = ch
@@ -1063,7 +1216,7 @@ async fn persist_death_inner(
     } else {
         let result = a
             .store
-            .death(ch, killer)
+            .settle_death(ch, killer, feed_damage)
             .await
             .context("death persistence failed");
         lifecycle::stage(Stage::Publication);
@@ -1151,10 +1304,10 @@ struct Session {
     admission: Option<Vec<u8>>,
     initial_entry: Option<crate::world::realm_population::InitialEntryHold>,
     reconnecting: bool,
+    easy: bool,
     transfer: Option<PreparedTransfer>,
     runtime: Option<tokio::runtime::Handle>,
     diagnostics: diagnostics::ConnectionDiagnostics,
-    trace: crate::audit::Trace,
 }
 fn collision_report(other: bool, r: &mut Reader<'_>) -> Result<()> {
     // Reports cannot grant hits: the actor advances and resolves projectiles itself.
@@ -1288,7 +1441,7 @@ fn input(
             let id = character("ground damage before character")?;
             Box::new(move |w| w.ground_damage(id, time, pos))
         }
-        22 => {
+        wire::SHOOT_ACK => {
             let time = r.i32()?;
             r.done()?;
             let id = character("SHOOT ACK before character")?;
@@ -1320,7 +1473,7 @@ fn input(
             return Ok(None);
         }
         76 => {
-            r.i32()?;
+            let time = r.i32()?;
             let bullet = r.u8()?;
             let target = r.i32()?;
             let killed = r.u8()?;
@@ -1330,7 +1483,7 @@ fn input(
                 lifecycle::protocol("invalid predicted enemy death flag")
             );
             let id = character("enemy hit report before character")?;
-            Box::new(move |w| w.native_enemy_hit(id, bullet, target, killed == 1))
+            Box::new(move |w| w.native_enemy_hit(id, time, bullet, target, killed == 1))
         }
         48 => {
             r.done()?;
@@ -1456,7 +1609,7 @@ async fn handle(
             .player
             .context("prepared transfer lost its avatar")?;
         lifecycle::finalize_transfer(a, id, transfer.reservation)?
-            .wait()
+            .wait_transfer()
             .await?;
         session.player = None;
         // Admission must be released before RECONNECT can reach an immediate replacement HELLO.
@@ -1487,10 +1640,10 @@ async fn handle_inner(
         admission,
         initial_entry,
         reconnecting,
+        easy,
         transfer: _,
         runtime,
         diagnostics,
-        trace,
     } = session;
     if *reconnecting {
         tracing::debug!(
@@ -1544,9 +1697,11 @@ async fn handle_inner(
             ensure_protocol!(n == 0 || n == 16, "invalid transfer key size");
             let key = r.take(n)?.to_vec();
             ensure_protocol!(r.i32()? == 0, "map editor JSON not supported");
-            for _ in 0..4 {
+            for _ in 0..3 {
                 r.utf()?;
             }
+            // Only the Easy Client's shortcuts depend on this self-declared platform; it grants no authority.
+            *easy = r.utf()? == "openrotmg-easy";
             r.done()?;
             let authentication = a.authentication.read().await;
             let registered = !password.is_empty();
@@ -1581,7 +1736,11 @@ async fn handle_inner(
                             );
                             Ok((world, None, None, d.hold_initial_entry(world)?))
                         } else {
-                            let world = d.initial(game)?;
+                            let mut world = d.entry(game, id)?;
+                            // Reconnecting straight to the Realm skipped the portal's lockout.
+                            if d.realm_lockout(id, world) > 0 {
+                                world = -2;
+                            }
                             Ok((world, None, None, d.hold_initial_entry(world)?))
                         }
                     } else {
@@ -1650,9 +1809,12 @@ async fn handle_inner(
             let output = crate::world::Output {
                 packets: tx.clone(),
                 lost: lost.clone(),
-                trace: Some(trace.clone()),
             };
-            let vault = if a.world.call(|w| Ok(w.name == "Vault")).await? {
+            let vault = if a
+                .world
+                .call(|w| Ok(w.template_id() == Some("vault")))
+                .await?
+            {
                 Some(a.store.vaults(account).await?)
             } else {
                 None
@@ -1748,6 +1910,11 @@ async fn handle_inner(
                 crate::world::validate_chat(&text)?;
                 return reconnect(a, session, Reconnect::Tutorial, received).await;
             }
+            let vault = text.trim().eq_ignore_ascii_case("/vault");
+            if *easy && (vault || text.trim().eq_ignore_ascii_case("/realm")) {
+                crate::world::validate_chat(&text)?;
+                return reconnect(a, session, Reconnect::Shortcut { vault }, received).await;
+            }
             if let Some((kind, name)) = guilds::chat_command(&text) {
                 let id =
                     player.ok_or_else(|| lifecycle::protocol("guild command before character"))?;
@@ -1768,19 +1935,52 @@ async fn handle_inner(
             };
             let id = player.ok_or_else(|| lifecycle::protocol("chat before character"))?;
 
-            if text.split_whitespace().next() == Some("/bug") {
+            if text
+                .split_whitespace()
+                .next()
+                .is_some_and(|c| c.eq_ignore_ascii_case("/report"))
+            {
+                let reporter = account
+                    .as_ref()
+                    .context("authenticated session required")?
+                    .id;
+                let name = text.trim()["/report".len()..].trim();
+                let reply = match moderation::report(a, reporter, id, name).await {
+                    Ok(reply) => reply,
+                    Err(error) if lifecycle::rule_rejection(&error) => error.to_string(),
+                    Err(error) => {
+                        tracing::error!(account=reporter, error=%format!("{error:#}"), "moderator report failed");
+                        format!("Report failed: {error:#}")
+                    }
+                };
+                enqueue_reply(tx, crate::world::chat_info(&reply))?;
+            } else if text
+                .split_whitespace()
+                .next()
+                .is_some_and(|c| c.eq_ignore_ascii_case("/kick"))
+            {
+                let moderator = account
+                    .as_ref()
+                    .context("authenticated session required")?
+                    .id;
+                let name = text.trim()["/kick".len()..].trim();
+                let reply = match moderation::kick(a, moderator, id, name).await {
+                    Ok(reply) => reply,
+                    Err(error) if lifecycle::rule_rejection(&error) => error.to_string(),
+                    Err(error) => {
+                        tracing::error!(account=moderator, error=%format!("{error:#}"), "moderator kick failed");
+                        format!("Kick failed: {error:#}")
+                    }
+                };
+                enqueue_reply(tx, crate::world::chat_info(&reply))?;
+            } else if text.split_whitespace().next() == Some("/bug") {
                 let message = text.trim()["/bug".len()..].trim();
                 let owner = account
                     .as_ref()
                     .context("authenticated session required")?
                     .id;
                 match diagnostics::report(a, owner, id, message, diagnostics, None).await {
-                    Ok(_) => enqueue_reply(
-                        tx,
-                        crate::world::chat_info(
-                            "Bug report submitted, but bug reporting has moved ~ please use \"Report Bug\" at the bottom of the website instead!",
-                        ),
-                    )?,
+                    Ok(_) => enqueue_reply(tx, crate::world::chat_info("Bug report submitted."))?,
                     Err(error) => {
                         tracing::error!(account=owner, player=id, error=%error, "bug report failed");
                         enqueue_reply(
@@ -1936,13 +2136,22 @@ async fn handle_inner(
                     Err(error) => return Err(error),
                 };
                 enqueue_reply(tx, reply)?;
-            } else if let Err(error) = a.world.directory(move |d| d.chat(id, text, received)).await
-            {
-                if !lifecycle::rule_rejection(&error) {
-                    return Err(error);
+            } else {
+                let said = text.clone();
+                match a.world.directory(move |d| d.chat(id, said, received)).await {
+                    Ok(()) => {
+                        if let Some(service) = &a.dialogue {
+                            service.translate_trade(a.world.clone(), a.content.clone(), id, text);
+                        }
+                    }
+                    Err(error) => {
+                        if !lifecycle::rule_rejection(&error) {
+                            return Err(error);
+                        }
+                        tracing::warn!(player=id, error=%error, "local chat rejected");
+                        enqueue_reply(tx, crate::world::chat_error(&error.to_string()))?;
+                    }
                 }
-                tracing::warn!(player=id, error=%error, "local chat rejected");
-                enqueue_reply(tx, crate::world::chat_error(&error.to_string()))?;
             }
         }
         wire::EDIT_ACCOUNT_LIST => {
@@ -2058,7 +2267,7 @@ async fn handle_inner(
             lifecycle::stage(Stage::Reservation);
             match a
                 .world
-                .call(move |w| w.audit_native(id, "item", serde_json::json!({"time":time,"object":s.object,"slot":s.slot,"item":s.kind,"x":pos.x,"y":pos.y}), |w| w.native_use_item(id, time, s, pos)))
+                .call(move |w| w.native_use_item(id, time, s, pos))
                 .await
             {
                 Ok(Some(plan)) => persist(a, plan).await?,
@@ -2110,37 +2319,29 @@ async fn handle_inner(
                 persist_trade(a, plan).await?;
             }
         }
-        35 => {
-            let slot = slot(&mut r).context(CloseReason::Protocol)?;
+        35 | 65 => {
+            let command = if packet.id == 65 {
+                r.i32()?;
+                r.f32()?;
+                r.f32()?;
+                InventoryCommand::Swap {
+                    from: slot(&mut r).context(CloseReason::Protocol)?,
+                    to: slot(&mut r).context(CloseReason::Protocol)?,
+                }
+            } else {
+                InventoryCommand::Drop(slot(&mut r).context(CloseReason::Protocol)?)
+            };
             r.done()?;
             let id =
-                player.ok_or_else(|| lifecycle::protocol("inventory drop before character"))?;
+                player.ok_or_else(|| lifecycle::protocol("inventory move before character"))?;
             lifecycle::stage(Stage::Reservation);
-            let plan = a
+            if let Some(plan) = a
                 .world
-                .call(move |w| {
-                    w.audit_native(
-                        id,
-                        "drop",
-                        serde_json::json!({"object":slot.object,"slot":slot.slot,"item":slot.kind}),
-                        |w| w.drop_item(id, slot),
-                    )
-                })
-                .await?;
-            persist(a, plan).await?;
-        }
-        65 => {
-            r.i32()?;
-            r.f32()?;
-            r.f32()?;
-            let from = slot(&mut r).context(CloseReason::Protocol)?;
-            let to = slot(&mut r).context(CloseReason::Protocol)?;
-            r.done()?;
-            let id =
-                player.ok_or_else(|| lifecycle::protocol("inventory swap before character"))?;
-            lifecycle::stage(Stage::Reservation);
-            let plan = a.world.call(move |w| w.audit_native(id, "swap", serde_json::json!({"object":from.object,"slot":from.slot,"item":from.kind,"to_object":to.object,"to_slot":to.slot,"to_item":to.kind}), |w| w.swap(id, from, to))).await?;
-            persist(a, plan).await?;
+                .call(move |w| w.native_inventory_command(id, command))
+                .await?
+            {
+                persist(a, plan).await?;
+            }
         }
         33 => {
             let name = r.utf()?;
@@ -2190,6 +2391,7 @@ async fn handle_inner(
 
 enum Reconnect {
     Portal(Option<i32>),
+    Shortcut { vault: bool },
     Tutorial,
 }
 
@@ -2205,23 +2407,33 @@ async fn reconnect(
         .directory(move |d| {
             let portal = match &request {
                 Reconnect::Portal(portal) => *portal,
-                Reconnect::Tutorial => None,
+                Reconnect::Shortcut { .. } | Reconnect::Tutorial => None,
             };
             let (account, character, destination) = match request {
                 Reconnect::Tutorial => {
                     d.chat_permit(id, received)?;
                     let p = &d.worlds[&d.location(id)?].players[&id];
-                    (p.character.account, p.character.id, d.initial(-1)?)
+                    (
+                        p.character.account,
+                        p.character.id,
+                        d.entry(-1, p.character.account)?,
+                    )
                 }
-                Reconnect::Portal(portal) => {
-                    if portal.is_none() && d.location(id)? == -2 {
-                        tracing::debug!(
-                            player = id,
-                            "redundant Nexus escape acknowledged without transfer"
-                        );
-                        return Ok(None);
-                    }
-                    match d.destination(id, portal) {
+                Reconnect::Portal(None) if d.location(id)? == -2 => {
+                    tracing::debug!(
+                        player = id,
+                        "redundant Nexus escape acknowledged without transfer"
+                    );
+                    return Ok(None);
+                }
+                route @ (Reconnect::Portal(_) | Reconnect::Shortcut { .. }) => {
+                    let routed = if let Reconnect::Shortcut { vault } = route {
+                        d.chat_permit(id, received)
+                            .and_then(|()| d.shortcut(id, vault))
+                    } else {
+                        d.destination(id, portal)
+                    };
+                    match routed {
                         Ok(destination) => destination,
                         Err(error) if lifecycle::rule_rejection(&error) => {
                             let message = crate::world::chat_error(&error.to_string());
@@ -2308,24 +2520,7 @@ async fn send_frame<S: futures_util::Sink<Message> + Unpin>(
     shutdown: &mut tokio::sync::watch::Receiver<bool>,
     cancel: Option<tokio::sync::watch::Receiver<bool>>,
     drain: &mut tokio::sync::watch::Receiver<u64>,
-    evidence: (&crate::audit::Trace, Option<u64>),
 ) -> std::result::Result<(), CloseReason> {
-    let (trace, encoding) = evidence;
-    let sending = std::time::Instant::now();
-    let attempted = if let Message::Binary(bytes) = &message {
-        let id = *bytes.get(4).expect("encoded game frame header");
-        Some((
-            id,
-            trace.event(
-                "write_attempt",
-                Some(id),
-                None,
-                serde_json::json!({"encoding":encoding,"body_bytes":bytes.len()-5}),
-            ),
-        ))
-    } else {
-        None
-    };
     let result = tokio::select! {
         biased;
         _ = drain.changed() => Err(CloseReason::Shutdown),
@@ -2338,9 +2533,6 @@ async fn send_frame<S: futures_util::Sink<Message> + Unpin>(
             Err(_) => Err(CloseReason::Deadline),
         }
     };
-    if let Some((id, attempt)) = attempted {
-        trace.event("write_result",Some(id),None,serde_json::json!({"attempt":attempt,"returned_ok":result.is_ok(),"duration_us":sending.elapsed().as_micros()}));
-    }
     result
 }
 
@@ -2356,10 +2548,13 @@ fn outgoing_burst(
     )
 }
 
+// Live Dec 12: a 64-packet queue peaked at 47 in ordinary play and overflowed during Oryx 2, disconnecting a healthy client.
+const OUTPUT_QUEUE_PACKETS: usize = 256;
+
 #[cfg(test)]
 #[test]
 fn cloud_volleys_drain_before_more_actor_work_without_buffering_or_starving_input() {
-    let (tx, mut rx) = mpsc::channel::<Packet>(64);
+    let (tx, mut rx) = mpsc::channel::<Packet>(OUTPUT_QUEUE_PACKETS);
     let packet = |id, body| Packet { id, body };
     let mut written = Vec::new();
     let mut expected = Vec::new();
@@ -2367,7 +2562,7 @@ fn cloud_volleys_drain_before_more_actor_work_without_buffering_or_starving_inpu
         for cloud in 0..10 {
             let body = vec![phase, cloud];
             tx.try_send(packet(19, body.clone()))
-                .expect("cloud volleys filled the unchanged 64-packet output queue");
+                .expect("cloud volleys filled the output queue");
             expected.push((19, body));
         }
         tx.try_send(packet(wire::NEW_TICK, vec![phase])).unwrap();
@@ -2383,15 +2578,15 @@ fn cloud_volleys_drain_before_more_actor_work_without_buffering_or_starving_inpu
     }
     let first = rx.try_recv().unwrap();
     let mut burst = outgoing_burst(first, &mut rx);
-    assert_eq!(tx.capacity(), 63);
+    assert_eq!(tx.capacity(), OUTPUT_QUEUE_PACKETS - 1);
     tx.try_send(packet(19, vec![99])).unwrap();
     assert_eq!(burst.next().unwrap().0.body, [1]);
-    assert_eq!(tx.capacity(), 62);
+    assert_eq!(tx.capacity(), OUTPUT_QUEUE_PACKETS - 2);
     assert_eq!(burst.next().unwrap().0.body, [2]);
     assert!(burst.next().is_none());
     drop(burst);
     assert_eq!(rx.try_recv().unwrap().body, [99]);
-    for _ in 0..64 {
+    for _ in 0..OUTPUT_QUEUE_PACKETS {
         tx.try_send(packet(19, vec![])).unwrap();
     }
     assert!(matches!(
@@ -2417,7 +2612,7 @@ async fn connection_io<S, I>(
     let Ok(_connection) = lifecycle::drain::entry(&a) else {
         return;
     };
-    let (tx, mut rx) = mpsc::channel::<Packet>(64);
+    let (tx, mut rx) = mpsc::channel::<Packet>(OUTPUT_QUEUE_PACKETS);
     let (lost, mut lost_rx) = tokio::sync::watch::channel(None);
     // Actor work and output backpressure must not manufacture late, clustered input receipts.
     let mut shutdown = a.shutdown.subscribe();
@@ -2434,9 +2629,7 @@ async fn connection_io<S, I>(
         browser.lock().expect("browser poisoned").reports = Some(report_sender);
     }
     session.diagnostics.browser = browser;
-    let trace = session.trace.clone();
-    let (mut incoming, input_task) =
-        input::receive(wsin, lost.clone(), a.world.clock.clone(), trace.clone());
+    let (mut incoming, input_task) = input::receive(wsin, lost.clone(), a.world.clock.clone());
     let mut diagnostics_timer = tokio::time::interval(std::time::Duration::from_secs(30));
     diagnostics_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut reconnect_sent = false;
@@ -2452,9 +2645,6 @@ async fn connection_io<S, I>(
     let mut close_reason = CloseReason::Transport;
     macro_rules! send {
         ($message:expr) => {
-            send!($message, None)
-        };
-        ($message:expr,$encoding:expr) => {
             send_frame(
                 &mut wsout,
                 $message,
@@ -2462,7 +2652,6 @@ async fn connection_io<S, I>(
                 &mut shutdown,
                 session.account.as_ref().and_then(|o| o.cancel.clone()),
                 &mut drain,
-                (&trace, $encoding),
             )
             .await
             .map_err(|reason| {
@@ -2507,18 +2696,17 @@ async fn connection_io<S, I>(
                 }
             },
             event=async { match deferred.take() { Some(event) => Some(event), None => incoming.recv().await } }=>match event {
-                Some(Incoming::Command(packet, received, bytes, trace_sequence))=>{
+                Some(Incoming::Command(packet, received, bytes))=>{
                     if incoming.is_closed() { break; }
                     if a.testing.as_ref().is_some_and(|t| t.stopped.borrow().is_some()) { if terminal_drain {continue;} break; }
                     if !session.reconnecting {
                         let id=packet.id;
                         let queue_before=incoming.len();
                         let (mut packets, mut _bytes) = (vec![(packet, received)], vec![bytes]);
-                        let mut trace_sequences=vec![trace_sequence];
                         // Serial world round trips per packet cannot keep up with boss volleys while ticks overrun.
                         while INPUTS.contains(&id) && let Ok(next) = incoming.try_recv() {
                             match next {
-                                Incoming::Command(packet, received, bytes, sequence) if INPUTS.contains(&packet.id) => { packets.push((packet, received)); _bytes.push(bytes); trace_sequences.push(sequence); }
+                                Incoming::Command(packet, received, bytes) if INPUTS.contains(&packet.id) => { packets.push((packet, received)); _bytes.push(bytes); }
                                 other => { deferred = Some(other); break; }
                             }
                         }
@@ -2527,7 +2715,6 @@ async fn connection_io<S, I>(
                             session.diagnostics.processed(packet.id);
                             audit.observe(packet, *received);
                         }
-                        trace.event("processing_start",Some(id),None,serde_json::json!({"receipts":trace_sequences,"queued":queue_before}));
                         let handling = std::time::Instant::now();
                         let queued=a.world.clock.now().saturating_duration_since(received);
                         let requests=Arc::new(Mutex::new(crate::performance::Requests::default()));
@@ -2543,10 +2730,9 @@ async fn connection_io<S, I>(
                                 Some(packet)=rx.recv(), if session_player.is_some() && closed.is_none() && !reconnect_sent=>{
                                     let (id, queued, sending)=(packet.id, rx.len()+1, std::time::Instant::now());
                                     let nonce=(id==wire::PING && packet.body.len()==4).then(|| i32::from_be_bytes(packet.body[..4].try_into().unwrap()));
-                                    let writing=trace.writing(&packet,queued);
                                     let frame=codec.frame(id,packet.body);
                                     if let (Some(testing),Some(player),Some(nonce))=(&testing,session_player,nonce) { testing.note_native_frame(nonce,player,&frame); }
-                                    match send_frame(&mut wsout,Message::Binary(frame.into()),&mut lost_rx,&mut shutdown,cancel.clone(),&mut drain,(&trace,Some(writing))).await {
+                                    match send_frame(&mut wsout,Message::Binary(frame.into()),&mut lost_rx,&mut shutdown,cancel.clone(),&mut drain).await {
                                         Ok(())=>{
                                             sent.push((id, queued, sending.elapsed(), std::time::Instant::now()));
                                             if id==39 {reconnect_sent=true;deadline.as_mut().reset(tokio::time::Instant::now()+std::time::Duration::from_secs(10));}
@@ -2556,7 +2742,6 @@ async fn connection_io<S, I>(
                                 },
                             }}
                         };
-                        trace.event("processing_end",Some(id),None,serde_json::json!({"receipts":trace_sequences,"returned_ok":result.is_ok(),"duration_us":handling.elapsed().as_micros()}));
                         for (id, queued, sending, at) in sent {
                             session.diagnostics.queue_high_water = session.diagnostics.queue_high_water.max(queued);
                             session.diagnostics.packets_out += 1;
@@ -2642,11 +2827,10 @@ async fn connection_io<S, I>(
                     let reconnect=id==39;
                     session.diagnostics.queue_high_water = session.diagnostics.queue_high_water.max(queued);
                     let nonce = (packet.id==wire::PING && packet.body.len()==4).then(|| i32::from_be_bytes(packet.body[..4].try_into().unwrap()));
-                    let writing=trace.writing(&packet,queued);
                     let frame = codec.frame(packet.id,packet.body);
                     if let (Some(testing),Some(player),Some(nonce)) = (&a.testing,session.player,nonce) { testing.note_native_frame(nonce,player,&frame); }
                     let sending = std::time::Instant::now();
-                    let result=send!(Message::Binary(frame.into()),Some(writing));
+                    let result=send!(Message::Binary(frame.into()));
                     if result.is_err(){break 'connection;}
                     session.diagnostics.packets_out += 1;
                     if let Some(gap)=session.diagnostics.queued_packet_sent(id,std::time::Instant::now()) {
@@ -2659,13 +2843,12 @@ async fn connection_io<S, I>(
                         || testing_stop.as_ref().is_some_and(|stop| stop.borrow().is_some()) {break;}
                 }
             },
-            _=audit_timer.tick()=>{audit.flush(session.account.as_ref().map(|o|o.id),session.player,session.diagnostics.world,false);trace.flush(false);},
+            _=audit_timer.tick()=>{audit.flush(session.account.as_ref().map(|o|o.id),session.player,session.diagnostics.world,false);},
             _=diagnostics_timer.tick(),if session.player.is_some()=>diagnostics::audit_session(&a,&session).await,
             _=ping.tick()=>{if session.account.is_some() && !a.world.clock.paused(){serial+=1;let mut o=Writer::new();o.i32(serial);
                 session.diagnostics.sent(serial);
                 let packet=Packet{id:wire::PING,body:o.0};
-                let encoding=trace.writing(&packet,0);
-                if send!(Message::Binary(codec.frame(packet.id,packet.body).into()),Some(encoding)).is_err(){break;}}}
+                if send!(Message::Binary(codec.frame(packet.id,packet.body).into())).is_err(){break;}}}
         }
     }
     // The input task closes its queue right after naming a cause, so the loop can see the closed queue first.
@@ -2673,7 +2856,6 @@ async fn connection_io<S, I>(
         close_reason = CloseReason::Output;
     }
     input_task.abort();
-    trace.flush(true);
     audit.flush(
         session.account.as_ref().map(|o| o.id),
         session.player,
@@ -2702,7 +2884,6 @@ async fn connection_io<S, I>(
             &session.diagnostics,
             serde_json::json!({"reason":close_reason.to_string(),"cause":*lost_rx.borrow(),
             "input_queue_packets":incoming.len(),"output_queue_packets":rx.len(),"last_frame_age_ms":input_task.last_frame_age_ms()}),
-            trace.session(),
         );
         if std::panic::AssertUnwindSafe(diagnostic)
             .catch_unwind()
@@ -2732,7 +2913,6 @@ async fn connection_io<S, I>(
             tracing::error!(player=?session.player,error=%error,"disconnect finalization failed");
         }
     }
-    trace.flush(true);
 }
 pub(crate) async fn automatic_transfer(
     a: &App,
@@ -2775,15 +2955,19 @@ pub(crate) async fn depart(a: &App, id: i32) -> Result<()> {
         .await
 }
 enum DepartureStep {
-    Save(crate::store::Character),
+    Save(crate::store::Character, Option<Vec<u8>>),
     Progress(crate::store::Character),
-    Death(crate::store::Character, String),
+    Death(PendingDeath),
     Waiting,
 }
 async fn depart_inner(a: &App, id: i32) -> Result<()> {
-    depart_inner_with_transfer(a, id, None).await
+    depart_inner_with_transfer(a, id, None).await.map(|_| ())
 }
-async fn depart_inner_with_transfer(a: &App, id: i32, key: Option<Vec<u8>>) -> Result<()> {
+async fn depart_inner_with_transfer(
+    a: &App,
+    id: i32,
+    key: Option<Vec<u8>>,
+) -> Result<DepartureOutcome> {
     a.world
         .for_player(id)
         .call(move |w| w.stop_controller(id))
@@ -2809,8 +2993,8 @@ async fn depart_inner_with_transfer(a: &App, id: i32, key: Option<Vec<u8>>) -> R
         let step = a
             .world
             .directory(move |d| {
-                if let Some(ch) = d.begin_source_departure(id, transfer.as_deref())? {
-                    return Ok(DepartureStep::Save(ch));
+                if let Some((ch, transfer)) = d.begin_source_departure(id, transfer)? {
+                    return Ok(DepartureStep::Save(ch, transfer));
                 }
                 let scope = d.location(id)?;
                 let w = d.worlds.get_mut(&scope).unwrap();
@@ -2820,37 +3004,30 @@ async fn depart_inner_with_transfer(a: &App, id: i32, key: Option<Vec<u8>>) -> R
                 {
                     return Ok(DepartureStep::Progress(snapshot));
                 }
-                if let Some((_, ch, killer)) =
-                    w.pending_deaths_where(|player, _| player == id).pop()
-                {
-                    return Ok(DepartureStep::Death(ch, killer));
+                if let Some(death) = w.pending_deaths_where(|player, _| player == id).pop() {
+                    return Ok(DepartureStep::Death(death));
                 }
                 Ok(DepartureStep::Waiting)
             })
             .await?;
-        let ch = match step {
+        let (ch, transfer) = match step {
             DepartureStep::Progress(snapshot) => {
                 persist_progress_inner(a, id, snapshot).await?;
                 continue;
             }
-            DepartureStep::Death(ch, killer) => {
-                persist_death_inner(a, id, ch, killer).await?;
+            DepartureStep::Death(death) => {
+                persist_death_inner(a, death).await?;
                 continue;
             }
             DepartureStep::Waiting => {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 continue;
             }
-            DepartureStep::Save(ch) => ch,
+            DepartureStep::Save(ch, transfer) => (ch, transfer),
         };
         let retirement = lifecycle::retirement(a, ch.account, id)?;
         lifecycle::stage(Stage::Store);
         let snapshot = ch.clone();
-        if let Some(key) = key.clone() {
-            a.world
-                .directory(move |d| d.accept_source_write(id, &key))
-                .await?;
-        }
         let result = if ch.alive {
             a.store
                 .progress(ch)
@@ -2860,11 +3037,12 @@ async fn depart_inner_with_transfer(a: &App, id: i32, key: Option<Vec<u8>>) -> R
             Ok(())
         };
         lifecycle::stage(Stage::Publication);
-        a.world
+        let outcome = a
+            .world
             .directory(move |d| {
                 let scope = d.location(id)?;
                 d.worlds.get_mut(&scope).unwrap().committed(id, result)?;
-                d.finish_source_departure(id, snapshot, key)
+                d.finish_source_departure(id, snapshot, transfer)
             })
             .await?;
         lifecycle::stage(Stage::Retirement);
@@ -2876,7 +3054,7 @@ async fn depart_inner_with_transfer(a: &App, id: i32, key: Option<Vec<u8>>) -> R
             })
             .await?;
         lifecycle::stage(Stage::Settled);
-        return Ok(());
+        return Ok(outcome);
     }
 }
 #[derive(Deserialize)]
@@ -2908,7 +3086,7 @@ async fn bot_create(
             let (destination, entry_hold) = a
                 .world
                 .directory(move |d| {
-                    let destination = d.initial(input.world)?;
+                    let destination = d.entry(input.world, acc.id)?;
                     Ok((destination, d.hold_initial_entry(destination)?))
                 })
                 .await?;
@@ -3151,12 +3329,112 @@ fn close_scripts(a: &App) -> Result<Vec<lifecycle::Finalized>> {
     Ok(completions)
 }
 
-pub(crate) async fn persistence_tick(a: &App) -> Result<()> {
+pub(crate) async fn reconcile_world_origins(
+    store: &Store,
+    world: &Handle,
+    census: Vec<String>,
+) -> Result<Vec<(String, String)>> {
+    let candidates = store.lost_world_candidates(census).await?;
+    let absent = world
+        .directory(move |d| Ok(d.confirm_lost_journal_origins(candidates)))
+        .await?;
+    store.reconcile_confirmed_lost_events(absent).await
+}
+/// Runs about once a minute, or again next tick while a full batch shows a backlog.
+async fn journal_maintenance(
+    a: &App,
+    live: Vec<String>,
+    ids: Vec<String>,
+) -> Result<Vec<(String, String)>> {
+    static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    let now = i64::try_from(std::time::UNIX_EPOCH.elapsed()?.as_secs())?;
+    if now < NEXT.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(Vec::new());
+    }
+    NEXT.store(now + 60, std::sync::atomic::Ordering::Relaxed);
+    let reconciled = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        reconcile_world_origins(&a.store, &a.world, live.clone()),
+    )
+    .await
+    .with_context(|| format!("Store reconciliation deadline unresolved; original live journal events={ids:?} retained"))??;
+    match prune_journal_history(a, live, ids, now).await {
+        Ok(backlog) if backlog || reconciled.len() >= 8 => {
+            NEXT.store(now, std::sync::atomic::Ordering::Relaxed)
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::error!(error=%format_args!("{error:#}"),"journal retention failed; history retained")
+        }
+    }
+    Ok(reconciled)
+}
+// Deploy rehearsals require a copied Store to survive a shadow run unchanged, bounded by update.py's SHADOW_READINESS_SECONDS plus its 20 s stop.
+const JOURNAL_RETENTION_GRACE: std::time::Duration = std::time::Duration::from_secs(300);
+/// Returns whether a full batch shows a remaining backlog.
+async fn prune_journal_history(
+    a: &App,
+    live: Vec<String>,
+    ids: Vec<String>,
+    now: i64,
+) -> Result<bool> {
+    if a.started.elapsed() < JOURNAL_RETENTION_GRACE {
+        return Ok(false);
+    }
+    let compacted = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        a.store.compact_settled_world_events(ids.clone()),
+    )
+    .await
+    .context("journal compaction Store timeout; payloads retained")??;
+    let (pruned, _) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        a.store.prune_settled_world_events(live, ids, now),
+    )
+    .await
+    .context("journal retention Store timeout; history retained")??;
+    Ok(pruned.max(compacted) >= crate::store::world_events::JOURNAL_PRUNE_BATCH)
+}
+enum PendingPlayerWork {
+    InventoryCommand,
+    Trade { key: i32, players: [i32; 2] },
+    Progress(Box<crate::store::Character>),
+}
+
+async fn persist_queued_inventory_command(a: &App, id: i32) -> Result<()> {
+    if let Some(plan) = a
+        .world
+        .for_player(id)
+        .call(move |w| w.next_queued_inventory_command(id))
+        .await?
+    {
+        persist(a, plan).await?;
+    }
+    Ok(())
+}
+
+/// Returns whether queued inventory work or terminal events were serviced, so the caller can poll again promptly.
+pub(crate) async fn persistence_tick(a: &App) -> Result<bool> {
+    let mut serviced_inventory = false;
     // Commit progress across worlds before death settlement so causal recipients stay durable.
     for world in a.world.worlds() {
         let app = a.clone();
-        let Some(progress) = world
+        let Some(work) = world
             .registered_world(move |world| {
+                let mut work = Vec::new();
+                for (id, account) in world.ready_inventory_players() {
+                    if let Some(guard) =
+                        lifecycle::reserve_player(&app, account, id, "queued_inventory")?
+                    {
+                        work.push((guard, id, PendingPlayerWork::InventoryCommand));
+                    }
+                }
+                for (key, owners) in world.ready_queued_trades() {
+                    if let Some(guard) = lifecycle::reserve_players(&app, owners, "queued_trade")? {
+                        let players = owners.map(|(_, player)| player);
+                        work.push((guard, players[0], PendingPlayerWork::Trade { key, players }));
+                    }
+                }
                 let mut owned = BTreeMap::new();
                 let mut failure = None;
                 let plans = world.pending_progress_where(|id, account| {
@@ -3175,32 +3453,198 @@ pub(crate) async fn persistence_tick(a: &App) -> Result<()> {
                 if let Some(error) = failure {
                     return Err(error);
                 }
-                Ok(plans
-                    .into_iter()
-                    .map(|(id, snapshot)| {
-                        (
-                            owned.remove(&id).expect("reserved progress owner"),
-                            id,
-                            snapshot,
-                        )
-                    })
-                    .collect::<Vec<_>>())
+                work.extend(plans.into_iter().map(|(id, snapshot)| {
+                    (
+                        owned.remove(&id).expect("reserved progress owner"),
+                        id,
+                        PendingPlayerWork::Progress(Box::new(snapshot)),
+                    )
+                }));
+                Ok(work)
             })
             .await?
         else {
             continue;
         };
+        serviced_inventory |= work
+            .iter()
+            .any(|(_, _, work)| !matches!(work, PendingPlayerWork::Progress(_)));
         // Every plan already holds its account; serial completion makes native input wait for unrelated saves.
-        futures_util::future::join_all(progress.into_iter().map(|(guard, id, snapshot)| async move {
+        futures_util::future::join_all(work.into_iter().map(|(guard, id, work)| async move {
             if let Err(error) = lifecycle::complete(guard, move |a| async move {
-                persist_progress_inner(&a, id, snapshot).await
+                match work {
+                    PendingPlayerWork::InventoryCommand => persist_queued_inventory_command(&a, id).await,
+                    PendingPlayerWork::Trade { key, players } => {
+                        if let Some(plan) = a.world.for_player(id)
+                            .call(move |w| Ok(w.reserve_queued_trade(key, players))).await?
+                        {
+                            persist_trade(&a, plan).await?;
+                        }
+                        Ok(())
+                    }
+                    PendingPlayerWork::Progress(snapshot) => persist_progress_inner(&a, id, *snapshot).await,
+                }
             })
             .await
             {
-                tracing::error!(player=id,error=%format_args!("{error:#}"),"progress completion failed");
+                tracing::error!(player=id,error=%format_args!("{error:#}"),"pending player work completion failed");
             }
         }))
         .await;
+    }
+    let mut live = Vec::new();
+    let mut ids = a.world.directory(|d| Ok(d.inventory_journal_ids())).await?;
+    for world in a.world.worlds() {
+        if let Some((id, events)) = world
+            .registered_world(|w| Ok((w.world_instance(), w.terminal_journal_ids())))
+            .await?
+        {
+            live.push(id);
+            ids.extend(events);
+        }
+    }
+    let reconciled = journal_maintenance(a, live, ids).await?;
+    a.world
+        .directory(move |d| {
+            d.retire_lost_inventory_events(reconciled.into_iter().map(|(id, _)| id).collect())
+        })
+        .await?;
+    let retries = a.world.directory(|d| Ok(d.inventory_retries())).await?;
+    for (plan, event) in retries {
+        let id = event.id.clone();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            persist_journaled_inventory(a, plan, event),
+        )
+        .await;
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::error!(event=%id,error=%format_args!("{error:#}"),"inventory event reconciliation retained original plan")
+            }
+            Err(error) => {
+                tracing::error!(event=%id,%error,"inventory event Store timeout; original plan retained")
+            }
+        }
+    }
+    let worlds = a.world.worlds();
+    let due = futures_util::future::join_all(
+        worlds
+            .iter()
+            .map(|world| world.registered_world(|w| Ok(w.due_terminal_events()))),
+    )
+    .await;
+    let mut owners = Vec::new();
+    let mut batch = Vec::new();
+    for (world, events) in worlds.iter().zip(due) {
+        for event in events?.unwrap_or_default() {
+            owners.push(world.clone());
+            batch.push(event);
+        }
+    }
+    let drained = !batch.is_empty();
+    if drained {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            a.store.coordinate_terminals(batch),
+        )
+        .await
+        {
+            Ok(Ok(outcomes)) => {
+                futures_util::future::join_all(outcomes.into_iter().zip(owners).map(|((id, record), world)| async move {
+                    let result = match record {
+                        Ok(record) => world.call(move |w| w.finish_terminal_event(record)).await,
+                        Err(error) => Err(error),
+                    };
+                    if let Err(error) = result {
+                        tracing::error!(event=%id,error=%format_args!("{error:#}"),"terminal event retained for same-key reconciliation; no publication/reroll/refund");
+                    }
+                }))
+                .await;
+            }
+            Ok(Err(error)) => {
+                tracing::error!(error=%format_args!("{error:#}"),"terminal batch Store failure; original plans retained, no publication/reroll/refund")
+            }
+            Err(error) => {
+                tracing::error!(%error,"terminal batch Store timeout; original plans retained, no publication/reroll/refund")
+            }
+        }
+    }
+    for world in worlds {
+        let Some(ids) = world
+            .registered_world(|w| Ok(w.terminal_publications()))
+            .await?
+        else {
+            continue;
+        };
+        futures_util::future::join_all(ids.into_iter().map(|id| {
+            let world = &world;
+            async move {
+            let diagnostic = id.clone();
+            let result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                let record = a
+                    .store
+                    .world_event(id.clone())
+                    .await?
+                    .context("native terminal publication lost durable event")?;
+                a.store.publish_world_event(record.event).await?;
+                world
+                    .call(move |w| {
+                        w.acknowledge_terminal_publication(id);
+                        Ok(())
+                    })
+                    .await
+            })
+            .await;
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    tracing::error!(event=%diagnostic,error=%format_args!("{error:#}"),"terminal publication acknowledgement retained")
+                }
+                Err(error) => {
+                    tracing::error!(event=%diagnostic,%error,"terminal publication acknowledgement Store timeout; original intent retained")
+                }
+            }
+            }
+        }))
+        .await;
+        let Some(events) = world.registered_world(|w| Ok(w.delivery_batch())).await? else {
+            continue;
+        };
+        // Serial world round trips per live bag starve the next terminal receipt under sustained kills.
+        // Fetch independently, then publish in the original event order under one world loan.
+        let deliveries = futures_util::future::join_all(events.into_iter().map(|mut attempt| async move {
+            let event = &attempt.event;
+            let result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                let expiry = std::mem::take(&mut attempt.expiry);
+                if !expiry.is_empty() {
+                    a.store.expire_world_entitlements(event.clone(), expiry).await?;
+                }
+                a.store.unpicked_entitlements(event.clone()).await
+            }).await;
+            match result {
+                Ok(Ok(rows)) => Some((attempt, rows)),
+                Ok(Err(error)) => {
+                    tracing::error!(event=%event.id,error=%format_args!("{error:#}"),"entitlement delivery retains exact suffix");
+                    None
+                }
+                Err(error) => {
+                    tracing::error!(event=%event.id,%error,"entitlement delivery Store timeout; exact suffix retained");
+                    None
+                }
+            }
+        })).await;
+        if deliveries.iter().any(Option::is_some) {
+            world.registered_world(move |w| {
+                for (attempt, rows) in deliveries.into_iter().flatten() {
+                    let id = attempt.event.id.clone();
+                    if let Err(error) = w.publish_delivery(attempt, rows) {
+                        tracing::error!(event=%id,error=%format_args!("{error:#}"),"entitlement delivery retains exact suffix");
+                    }
+                }
+                Ok(())
+            }).await?;
+        }
     }
     let mut dying = Vec::new();
     for world in a.world.worlds() {
@@ -3224,41 +3668,46 @@ pub(crate) async fn persistence_tick(a: &App) -> Result<()> {
             dying.extend(candidates);
         }
     }
+    let mut held = std::collections::BTreeSet::new();
     for id in dying {
-        settle_giver_credits(a, id).await?;
-        refresh_giver_credits(a, id).await?;
+        if settle_giver_credits(a, id).await? {
+            refresh_giver_credits(a, id).await?;
+        } else {
+            held.insert(id);
+        }
     }
     for world in a.world.worlds() {
         let app = a.clone();
+        let held = held.clone();
         let Some(pending) = world
             .registered_world(move |world| {
                 let mut owned = BTreeMap::new();
                 let mut failure = None;
-                let plans =
-                    world.pending_deaths_where(|id, account| {
-                        match lifecycle::reserve_player(&app, account, id, "death") {
-                            Ok(Some(guard)) => {
-                                owned.insert(id, guard);
-                                true
-                            }
-                            Ok(None) => false,
-                            Err(error) => {
-                                failure = Some(error);
-                                false
-                            }
+                let plans = world.pending_deaths_where(|id, account| {
+                    if held.contains(&id) {
+                        return false;
+                    }
+                    match lifecycle::reserve_player(&app, account, id, "death") {
+                        Ok(Some(guard)) => {
+                            owned.insert(id, guard);
+                            true
                         }
-                    });
+                        Ok(None) => false,
+                        Err(error) => {
+                            failure = Some(error);
+                            false
+                        }
+                    }
+                });
                 if let Some(error) = failure {
                     return Err(error);
                 }
                 Ok(plans
                     .into_iter()
-                    .map(|(id, ch, killer)| {
+                    .map(|death| {
                         (
-                            owned.remove(&id).expect("reserved death owner"),
-                            id,
-                            ch,
-                            killer,
+                            owned.remove(&death.player).expect("reserved death owner"),
+                            death,
                         )
                     })
                     .collect::<Vec<_>>())
@@ -3267,9 +3716,10 @@ pub(crate) async fn persistence_tick(a: &App) -> Result<()> {
         else {
             continue;
         };
-        for (guard, id, ch, killer) in pending {
+        for (guard, death) in pending {
+            let id = death.player;
             if let Err(error) = lifecycle::complete(guard, move |a| async move {
-                persist_death_inner(&a, id, ch, killer).await
+                persist_death_inner(&a, death).await
             })
             .await
             {
@@ -3277,7 +3727,7 @@ pub(crate) async fn persistence_tick(a: &App) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(drained || serviced_inventory)
 }
 fn client_assets(a: &App, client: &std::path::Path) -> Router<App> {
     let mut router = Router::new();
@@ -3308,14 +3758,28 @@ fn client_assets(a: &App, client: &std::path::Path) -> Router<App> {
         .merge(game)
 }
 
+fn drop_rates<S: Clone + Send + Sync + 'static>(
+    game: &crate::content::game::GameData,
+    revision: Option<&str>,
+) -> Result<axum::routing::MethodRouter<S>> {
+    let drops = axum::body::Bytes::from(serde_json::to_vec(&crate::loot::catalogue::snapshot(
+        game, revision,
+    )?)?);
+    Ok(get(move || {
+        let body = drops.clone();
+        async move {
+            (
+                [
+                    ("content-type", "application/json"),
+                    ("cache-control", "no-cache"),
+                ],
+                body,
+            )
+        }
+    }))
+}
+
 fn routes(a: &App, client: PathBuf, desktop: bool, client_generation: Option<&str>) -> Router {
-    let drops = axum::body::Bytes::from(
-        serde_json::to_vec(&crate::loot::catalogue::snapshot(
-            &a.content,
-            a.diagnostics.source_revision.as_deref(),
-        ))
-        .expect("validated loot catalogue JSON"),
-    );
     let app = Router::new()
         .route(
             "/legacy-api/picture/save",
@@ -3330,15 +3794,23 @@ fn routes(a: &App, client: PathBuf, desktop: bool, client_generation: Option<&st
             post(pictures::request).layer(DefaultBodyLimit::max(2048)),
         )
         .route("/legacy-api/char/list", post(chars))
+        .route("/legacy-api/native-char/list", post(native_chars))
+        .route("/legacy-api/native-char/fame", post(fame))
+        .route("/legacy-api/native-char/delete", post(delete_character))
         .route("/legacy-api/char/fame", post(fame))
         .route("/legacy-api/char/delete", post(delete_character))
         .route("/legacy-api/account/{operation}", post(account_request))
         .route("/legacy-api/fame/list", post(legends))
         .route("/legacy-api/guild/{operation}", post(guilds::request))
+        .route("/crossdomain.xml", get(native::http_policy))
         .route("/game", get(websocket))
         .route(
             "/api/diagnostics/{key}",
             post(diagnostics::browser_sample).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/client-load",
+            post(diagnostics::client_load).layer(DefaultBodyLimit::max(1024)),
         )
         .route(
             "/api/bug-reports/{id}/diagnostics.json",
@@ -3362,18 +3834,14 @@ fn routes(a: &App, client: PathBuf, desktop: bool, client_generation: Option<&st
         )
         .route(
             "/api/drop-rates",
-            get(move || {
-                let body = drops.clone();
-                async move {
-                    (
-                        [
-                            ("content-type", "application/json"),
-                            ("cache-control", "no-cache"),
-                        ],
-                        body,
-                    )
-                }
-            }),
+            drop_rates(
+                a.content
+                    .game
+                    .as_deref()
+                    .expect("startup requires owning GameData"),
+                a.diagnostics.source_revision.as_deref(),
+            )
+            .expect("validated source-derived loot facts"),
         )
         .route("/api/hiscores", get(hiscores))
         .route("/api/collection/{account}", get(collection))
@@ -3394,7 +3862,15 @@ fn routes(a: &App, client: PathBuf, desktop: bool, client_generation: Option<&st
             post(discord_give_realm_close),
         )
         .route("/internal/discord/close-realm", post(discord_close_realm))
+        .route("/internal/discord/realm-liches", post(discord_realm_liches))
+        .route("/internal/discord/realm-events", post(discord_realm_events))
+        .route("/internal/discord/deaths", post(discord_deaths))
         .route("/internal/discord/kick", post(discord_kick))
+        .route(
+            "/internal/moderation/cheat-kick",
+            post(moderation::cheat_kick),
+        )
+        .route("/internal/moderation/overlaps", post(moderation::overlaps))
         .route("/internal/discord/recover", post(discord_recover))
         .route("/api/account/recover", post(reset_password))
         .route("/api/account/verify-email", post(email::confirm));
@@ -3470,7 +3946,6 @@ pub async fn serve(
         "start",
         serde_json::json!({"revision":a.diagnostics.source_revision,"binary_sha256":a.diagnostics.binary_sha256,"prepared":a.testing.is_some()}),
     );
-    crate::audit::record("trace_policy", crate::audit::trace_policy());
     let mut audit_shutdown = a.shutdown.subscribe();
     tokio::spawn(async move {
         let mut timer = tokio::time::interval(std::time::Duration::from_secs(5));
@@ -3484,9 +3959,16 @@ pub async fn serve(
     });
     let deaths = a.clone();
     a.world.supervisor.spawn("persistence", async move {
+        let mut drained = false;
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            persistence_tick(&deaths).await?;
+            // Staged terminals hold world permits until their receipt, so drain them promptly but still yield.
+            tokio::time::sleep(std::time::Duration::from_millis(if drained {
+                5
+            } else {
+                50
+            }))
+            .await;
+            drained = persistence_tick(&deaths).await?;
         }
     });
     // Deploy rehearsals send SIGTERM as soon as /health answers.
@@ -3511,6 +3993,14 @@ pub async fn serve(
     let listener = tokio::net::TcpListener::bind(bind).await.with_context(|| {
         format!("cannot listen on {bind}; another server may already use this port. Stop it and rerun ./run.sh")
     })?;
+    let native = match &a.native {
+        Some(config) => Some(
+            tokio::net::TcpListener::bind(config.bind)
+                .await
+                .with_context(|| format!("cannot listen on native game address {}", config.bind))?,
+        ),
+        None => None,
+    };
     if a.shore_bots {
         crate::bots::start(&a).await?;
     }
@@ -3538,7 +4028,21 @@ pub async fn serve(
         }
         stopped.send_replace(true);
     });
-    supervise_serving(&a, async { serving.await }, &failure, stop).await
+    supervise_serving(
+        &a,
+        async {
+            match native {
+                Some(listener) => {
+                    tokio::try_join!(async { serving.await }, native::serve(a.clone(), listener))
+                        .map(|_| ())
+                }
+                None => serving.await,
+            }
+        },
+        &failure,
+        stop,
+    )
+    .await
 }
 async fn drain_shutdown(a: &App, stop: impl Future<Output = Result<()>>) -> Result<()> {
     let request = stop.await;
@@ -3602,6 +4106,8 @@ fn shutdown_signal() -> Result<impl std::future::Future<Output = Result<()>>> {
     Ok(async { Ok(tokio::signal::ctrl_c().await?) })
 }
 
+#[cfg(test)]
+mod journal_retention_tests;
 #[cfg(test)]
 mod lifecycle_finalize_tests;
 #[cfg(test)]

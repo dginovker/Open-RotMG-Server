@@ -1,5 +1,4 @@
 use super::*;
-use std::path::Path;
 
 fn goods(kind: i32, quantity: u8) -> Goods {
     Goods { kind, quantity }
@@ -7,7 +6,7 @@ fn goods(kind: i32, quantity: u8) -> Goods {
 
 #[test]
 fn quotes_and_fairness_share_ranges_and_native_whole_item_bounds() {
-    let c = Content::load(Path::new("data")).unwrap();
+    let c = crate::world::test_content();
     let mana = bounded_quote(&goods(2794, 1), &goods(DEFENSE, 8), &c).unwrap();
     assert_eq!(mana, [goods(2794, 1), goods(DEFENSE, 3)]);
     assert!(fair(&mana, &c));
@@ -44,6 +43,12 @@ fn quotes_and_fairness_share_ranges_and_native_whole_item_bounds() {
     }
     assert!(!fair(&[goods(DEFENSE, 0), goods(LIFE, 1)], &c));
     assert!(!fair(&[goods(DEFENSE, 14), goods(LIFE, 2)], &c));
+    assert_eq!(parse_goods("2 t4 scepters", &c), Some(goods(0xb31, 2)));
+    assert_eq!(
+        parse_goods("t10 staff", &c),
+        parse_goods("staff of diabolic secrets", &c)
+    );
+    assert!(parse_goods("t4 ring", &c).is_none() && parse_goods("t9 armor", &c).is_none());
     assert!(parse_quote("wts 1 Crystal Sword for 3 def", &c).is_some());
     assert!(parse_quote("wts 1 Crystal Sword for 1 def + 1 life", &c).is_none());
     assert!(
@@ -92,6 +97,61 @@ async fn live_quote_uses_only_actual_spare_inventory_and_shared_values() {
 }
 
 #[test]
+fn unsold_visit_exposes_a_different_held_kind_next_visit() {
+    let (c, mut v) = nexus_peer([2749, 2749, 2585, -1, -1, -1, -1, -1]);
+    let initial_stock = v.character.items.clone();
+    let grid = Grid::terrain(&v);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(73);
+    let mut market = Market {
+        name: "Trader".into(),
+        trader: true,
+        ..Market::default()
+    };
+    let ad = |market: &mut Market, v: &mut PlayerView, rng: &mut rand::rngs::StdRng| {
+        market.decide(v, &c, None, &grid, rng).unwrap();
+        v.position = center(market.session.as_ref().unwrap().anchor);
+        market.decide(v, &c, None, &grid, rng).unwrap();
+        let message = market.outgoing.take().expect("visit publishes a quote");
+        assert!(market.message_current(&message, v, &c, None).unwrap());
+        let q = parse_quote(&message.text, &c).unwrap();
+        assert!(fair(&q, &c));
+        assert!(market.spare(v, &c, None, q[0].kind).unwrap() >= q[0].quantity);
+        q
+    };
+    let first = ad(&mut market, &mut v, &mut rng);
+    v.elapsed_ms += 40_000;
+    assert_eq!(
+        ad(&mut market, &mut v, &mut rng),
+        first,
+        "no rotation within a visit"
+    );
+    v.elapsed_ms = market.session.as_ref().unwrap().until;
+    assert!(
+        market
+            .decide(&v, &c, None, &grid, &mut rng)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        market
+            .decide(&v, &c, None, &grid, &mut rng)
+            .unwrap()
+            .is_none()
+    );
+
+    let mut next: Market = serde_json::from_value(serde_json::to_value(&market).unwrap()).unwrap();
+    next.name.clone_from(&market.name);
+    next.trader = true;
+    next.bind();
+    let second = ad(&mut next, &mut v, &mut rng);
+    assert_eq!(
+        BTreeSet::from([first[0].kind, second[0].kind]),
+        BTreeSet::from([2585, 2749])
+    );
+    assert_eq!(v.character.items, initial_stock);
+}
+
+#[test]
 fn item_funds_ignore_cached_vault_and_prepare_only_live_owned_stock() {
     let (c, mut v) = crate::bots::quest_tests::fixture();
     let mut chest = v.objects.remove(0);
@@ -112,6 +172,7 @@ fn item_funds_ignore_cached_vault_and_prepare_only_live_owned_stock() {
         "saving_continue_hunt_loot"
     );
     v.map.name = "Vault".into();
+    v.map.template = Some("vault".into());
     chest.id = 42;
     chest.kind = 0x504;
     chest.position = v.position;
@@ -134,12 +195,23 @@ fn item_funds_ignore_cached_vault_and_prepare_only_live_owned_stock() {
     let d = m.decide(&v, &c, None, &grid, &mut rng).unwrap().unwrap();
     assert!(matches!(d.journey, Some(Journey::Nexus)));
     v.map.name = "Nexus".into();
+    v.map.template = Some("nexus".into());
     v.objects.clear();
-    assert_eq!(m.quote(&v, &c, None).unwrap(), Some(buy));
+    assert_eq!(m.quote(&v, &c, None).unwrap(), Some(buy.clone()));
     assert!(m.decide(&v, &c, None, &grid, &mut rng).unwrap().is_some());
     assert!(
         m.session.is_some() && !m.trader,
         "funded purpose bypasses random persona admission"
+    );
+    v.position = center(m.session.as_ref().unwrap().anchor);
+    m.decide(&v, &c, None, &grid, &mut rng).unwrap();
+    assert!(m.outgoing.is_some());
+    v.elapsed_ms = m.session.as_ref().unwrap().until;
+    assert!(m.decide(&v, &c, None, &grid, &mut rng).unwrap().is_none());
+    assert_eq!(m.quote(&v, &c, None).unwrap(), Some(buy));
+    assert!(
+        m.last_unsold_kind.is_none(),
+        "exact acquisition never rotates"
     );
     v.character.items[6] = -1;
     assert!(
@@ -183,7 +255,10 @@ fn maxed_liquid_loot_can_replace_junk_but_not_reserved_cash_or_locked_quotes() {
     let mut bag = v.objects.remove(0);
     v.objects.clear();
     v.character.base_stats[4] = c.classes[&v.character.class].caps[4];
-    v.character.items[4..].copy_from_slice(&[DEFENSE, DEFENSE, 2613, 2692, 2692, 2692, 2692, 2692]);
+    let junk = 2620;
+    assert!(progression::junk(&v, &c, junk, None).unwrap());
+    v.character.items[4..].fill(junk);
+    v.character.items[4..7].copy_from_slice(&[DEFENSE, DEFENSE, 2613]);
     bag.kind = 0x500;
     bag.contents = vec![SPEED];
     let mut m = Market::default();
@@ -195,7 +270,7 @@ fn maxed_liquid_loot_can_replace_junk_but_not_reserved_cash_or_locked_quotes() {
     );
     let action = progression::pickup(&v, &c, &bag, None, Some(&m)).unwrap();
     assert!(
-        matches!(action, Some(Action::Swap { from, to }) if from.kind == SPEED && to.kind == 2692)
+        matches!(action, Some(Action::Swap { from, to }) if from.kind == SPEED && to.kind == junk)
     );
     let quote = [goods(DEFENSE, 1), goods(SPEED, 3)];
     m.quote = Some(quote.clone());
@@ -213,6 +288,36 @@ fn maxed_liquid_loot_can_replace_junk_but_not_reserved_cash_or_locked_quotes() {
 }
 
 #[test]
+fn pickup_does_not_exchange_identical_or_equally_useful_market_rings() {
+    let (c, mut v) = crate::bots::quest_tests::fixture();
+    let mut bag = v.objects.remove(0);
+    let health = 2749;
+    let defense = 2744;
+    v.character.items[3] = health;
+    bag.kind = 0x500;
+    let mut m = Market::default();
+    m.observe_goal(&v, &c, None, Some(2705)).unwrap();
+    for (carried, dropped) in [(health, health), (health, defense), (defense, health)] {
+        v.character.items[4..].fill(carried);
+        bag.contents = vec![dropped];
+        assert!(m.gathers(&c, dropped));
+        assert!(m.can_use(&v, &c, None, carried).unwrap());
+        let action = progression::pickup(&v, &c, &bag, None, Some(&m)).unwrap();
+        assert!(
+            action.is_none(),
+            "no gain from exchanging rings: {action:?}"
+        );
+    }
+    bag.contents = vec![defense];
+    v.character.items[4] = -1;
+    assert!(
+        matches!(progression::pickup(&v, &c, &bag, None, Some(&m)).unwrap(),
+            Some(Action::Swap { from, to }) if from.kind == defense && to.slot == 4 && to.kind == -1),
+        "another copy can still increase market stock"
+    );
+}
+
+#[test]
 fn goal_bank_prepares_carried_surplus_and_refuses_keeps_that_cannot_fit() {
     let (c, mut v) = crate::bots::quest_tests::fixture();
     let dex = 2636;
@@ -220,6 +325,7 @@ fn goal_bank_prepares_carried_surplus_and_refuses_keeps_that_cannot_fit() {
     v.character.base_stats[index] = c.classes[&v.character.class].caps[index] - 1;
     v.character.items[4..].fill(-1);
     v.map.name = "Vault".into();
+    v.map.template = Some("vault".into());
     let mut chest = v.objects.remove(0);
     v.objects.clear();
     chest.id = 42;
@@ -254,6 +360,7 @@ fn goal_bank_prepares_carried_surplus_and_refuses_keeps_that_cannot_fit() {
     assert!(matches!(d.journey, Some(Journey::Nexus)));
     let mut chest = v.objects.remove(0);
     v.map.name = "Nexus".into();
+    v.map.template = Some("nexus".into());
     m.bind();
     m.set_target(Some(2744));
     assert_eq!(
@@ -263,6 +370,7 @@ fn goal_bank_prepares_carried_surplus_and_refuses_keeps_that_cannot_fit() {
     );
 
     v.map.name = "Vault".into();
+    v.map.template = Some("vault".into());
     v.character.base_stats[index] = c.classes[&v.character.class].caps[index] - 8;
     v.character.items[4..].fill(dex);
     chest.contents[0] = dex;
@@ -289,6 +397,7 @@ const DEX: i32 = 2636;
 fn nexus_peer(stock: [i32; 8]) -> (Content, PlayerView) {
     let (c, mut v) = crate::bots::quest_tests::fixture();
     v.map.name = "Nexus".into();
+    v.map.template = Some("nexus".into());
     v.character.items[4..].copy_from_slice(&stock);
     let peer = &mut v.objects[0];
     (peer.id, peer.account, peer.name) = (9, Some(2), "Peer".into());
@@ -312,6 +421,53 @@ fn wts(q: &[Goods; 2], c: &Content) -> String {
         goods_text(&q[0], c).unwrap(),
         goods_text(&q[1], c).unwrap()
     )
+}
+
+#[test]
+fn nexus_market_spaces_unchanged_ads_without_delaying_changed_terms() {
+    let first = [goods(2585, 1), goods(SPEED, 1)];
+    let changed = [goods(2571, 1), goods(SPEED, 1)];
+    let (c, mut v) = nexus_peer([first[0].kind, -1, -1, -1, -1, -1, -1, -1]);
+    let mut market = Market {
+        name: "Trader".into(),
+        session: Some(MarketSession {
+            anchor: tile(v.position),
+            until: 60_000,
+            next_move: 60_000,
+            destination: None,
+            unsold_quote: None,
+        }),
+        quote: Some(first.clone()),
+        ..Market::default()
+    };
+    let grid = Grid::terrain(&v);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+    let mut ad_at = |market: &mut Market, v: &mut PlayerView, elapsed_ms| {
+        v.elapsed_ms = elapsed_ms;
+        let decision = market
+            .decide(v, &c, None, &grid, &mut rng)
+            .unwrap()
+            .expect("the funded trader remains in the market");
+        assert_eq!(decision.goal, Goal::Wait);
+        market.outgoing.take().map(|ad| {
+            assert_eq!(ad.channel, Channel::Local);
+            parse_quote(&ad.text, &c).expect("advertisement has real trade terms")
+        })
+    };
+
+    assert_eq!(ad_at(&mut market, &mut v, 0), Some(first.clone()));
+    assert_eq!(
+        ad_at(&mut market, &mut v, 9_000),
+        None,
+        "unchanged terms should not repeat at this trader's normal posting interval"
+    );
+    assert_eq!(ad_at(&mut market, &mut v, 26_999), None);
+    assert_eq!(ad_at(&mut market, &mut v, 27_000), Some(first));
+
+    v.character.items[4] = changed[0].kind;
+    market.quote = Some(changed.clone());
+    assert_eq!(ad_at(&mut market, &mut v, 35_999), None);
+    assert_eq!(ad_at(&mut market, &mut v, 36_000), Some(changed));
 }
 
 #[test]
@@ -364,9 +520,61 @@ fn buy_order_is_answered_from_spare_stock_outside_own_quote() {
 }
 
 #[test]
+fn windows_pay_with_asked_goods_or_one_money_kind_worth_at_least_as_much() {
+    let c = crate::world::test_content();
+    let window = |want: Goods, offered: &[i32]| {
+        let mut items = vec![-1; 12];
+        let mut offer = [false; 12];
+        for (i, kind) in offered.iter().enumerate() {
+            (items[4 + i], offer[4 + i]) = (*kind, true);
+        }
+        pays(&c, &want, &items, &offer)
+    };
+    assert!(window(goods(SPEED, 1), &[SPEED]));
+    assert!(window(goods(SPEED, 1), &[SPEED, SPEED]));
+    assert!(!window(goods(SPEED, 2), &[SPEED]));
+    assert!(
+        window(goods(SPEED, 1), &[DEX]),
+        "DEX is worth at least a SPD's highest value"
+    );
+    assert!(window(goods(SPEED, 1), &[0xa1f]));
+    assert!(window(goods(DEX, 1), &[SPEED, SPEED]));
+    assert!(
+        !window(goods(DEX, 1), &[SPEED]),
+        "a SPD may be worth less than a DEX"
+    );
+    assert!(
+        !window(goods(SPEED, 1), &[0xa1f, DEX]),
+        "mixed baskets stay unpriced"
+    );
+    assert!(
+        !window(goods(SPEED, 1), &[2563]),
+        "ordinary gear is not money"
+    );
+    assert!(!window(goods(SPEED, 1), &[]));
+}
+
+#[test]
+fn windows_paying_the_asked_potion_plus_another_potion_are_accepted() {
+    // Report: Doc asked 1 Potion of Attack for 2 Golden Shields, then refused Defense + Attack.
+    let c = crate::world::test_content();
+    let mut items = vec![-1; 12];
+    let mut offer = [false; 12];
+    for (i, kind) in [DEFENSE, 0xa1f].into_iter().enumerate() {
+        (items[4 + i], offer[4 + i]) = (kind, true);
+    }
+    assert!(pays(&c, &goods(0xa1f, 1), &items, &offer));
+    items[5] = 2563;
+    assert!(
+        !pays(&c, &goods(0xa1f, 1), &items, &offer),
+        "ordinary gear is not money"
+    );
+}
+
+#[test]
 fn bots_never_offer_ordinary_gear_as_payment_for_gear() {
     // Live: a bot offered 2 Rings of Superior Health for a Ring of Paramount Health; the footage only shows gear sold for potions or money items.
-    let c = Content::load(Path::new("data")).unwrap();
+    let c = crate::world::test_content();
     assert!(bounded_quote(&goods(0xabd, 8), &goods(0xac5, 1), &c).is_none());
     assert!(bounded_quote(&goods(0xabd, 1), &goods(SPEED, 8), &c).is_some());
 }
@@ -382,7 +590,8 @@ fn vault_stock_is_fetched_for_a_buyer_and_a_full_vault_trades_speed_up() {
     };
     assert!(m.receive(&peer_said("wtb def"), &v, &c, None).unwrap());
     assert_eq!(m.quote.as_ref().map(|q| q[0].kind), Some(DEFENSE));
-    assert!(m.sought && m.outgoing.is_none());
+    assert!(m.sought);
+    assert_eq!(m.outgoing.unwrap().text, "brb vault");
 
     let (c, v) = nexus_peer([-1; 8]);
     let m = Market {
@@ -403,7 +612,7 @@ fn vault_stock_is_fetched_for_a_buyer_and_a_full_vault_trades_speed_up() {
 fn gear_sells_for_any_fair_potions_and_buyers_counter_with_their_own() {
     // Live: 228 of 228 bot sessions ended unsold; sellers asked one potion kind and buyers only mirrored exact quotes.
     // Live ad: "wts Verdant Bow for 1 Dexterity".
-    let c = Content::load(Path::new("data")).unwrap();
+    let c = crate::world::test_content();
     let staff = 2699;
     let weak = c
         .objects
@@ -454,7 +663,7 @@ fn gear_sells_for_any_fair_potions_and_buyers_counter_with_their_own() {
 #[test]
 fn a_buyer_fetches_saved_potions_from_its_vault_for_a_wanted_item() {
     // Live: 300 of 300 wanted ads in 46 minutes found no potions carried; they were saved in the Vault.
-    let c = Content::load(Path::new("data")).unwrap();
+    let c = crate::world::test_content();
     let bow = 2699;
     let weak = c
         .objects
@@ -476,6 +685,7 @@ fn a_buyer_fetches_saved_potions_from_its_vault_for_a_wanted_item() {
             until: u64::MAX,
             next_move: 0,
             destination: None,
+            unsold_quote: None,
         }),
         ..Market::default()
     };
@@ -503,6 +713,7 @@ fn a_bot_uses_potions_saved_in_any_vault_chest() {
     let mut gear = crate::bots::quest_tests::fixture().1.objects.remove(0);
     v.objects.clear();
     v.map.name = "Vault".into();
+    v.map.template = Some("vault".into());
     v.character.items[4..].fill(-1);
     v.character.class = 775;
     v.character.items[0] = c
@@ -535,5 +746,54 @@ fn a_bot_uses_potions_saved_in_any_vault_chest() {
     let d = m.decide(&v, &c, None, &grid, &mut rng).unwrap().unwrap();
     assert!(
         matches!(&d.item, Some(Action::Swap { from, .. }) if from.object == 42 && from.kind == SPEED)
+    );
+}
+
+#[test]
+fn oryx_collectibles_trade_for_owner_priced_potions_under_nicknames() {
+    let c = crate::world::test_content();
+    let kind = |name| i32::from(c.named(name).unwrap().kind);
+    let chicken = kind("Chicken Leg of Doom");
+    let collectibles: BTreeSet<i32> = c
+        .objects
+        .keys()
+        .map(|k| i32::from(*k))
+        .filter(|k| crate::bots::holiday::collectible(&c, *k))
+        .collect();
+    assert_eq!(
+        collectibles,
+        NICKNAMES.iter().map(|(name, _)| kind(name)).collect()
+    );
+    assert!(fair(&[goods(chicken, 1), goods(LIFE, 3)], &c));
+    assert!(!fair(&[goods(chicken, 1), goods(LIFE, 2)], &c));
+    assert!(fair(&[goods(kind("Gold Medal"), 1), goods(DEFENSE, 2)], &c));
+    let ad = wts(&[goods(chicken, 1), goods(LIFE, 3)], &c);
+    assert_eq!(ad, "wts 1 chicken leg for 3 life");
+    assert_eq!(
+        parse_quote(&ad, &c),
+        Some([goods(chicken, 1), goods(LIFE, 3)])
+    );
+    assert_eq!(
+        parse_goods("usa ring", &c),
+        Some(goods(kind("America Ring"), 1))
+    );
+
+    let (c, mut v) = nexus_peer([chicken, LIFE, LIFE, LIFE, -1, -1, -1, -1]);
+    let m = Market::default();
+    v.session.account = (1..).find(|a| (a ^ chicken) % 6 != 0).unwrap();
+    assert_eq!(m.spare(&v, &c, None, chicken).unwrap(), 1, "a drop sells");
+    v.session.account = (1..).find(|a| (a ^ chicken) % 6 == 0).unwrap();
+    assert_eq!(
+        m.spare(&v, &c, None, chicken).unwrap(),
+        0,
+        "a collector keeps it"
+    );
+    v.character.items[4] = -1;
+    assert_eq!(m.wanted(&v, &c, None, chicken).unwrap(), 1);
+    assert!(
+        m.quotes(&v, &c, None)
+            .unwrap()
+            .contains(&[goods(LIFE, 3), goods(chicken, 1)]),
+        "a collector bids its Life"
     );
 }

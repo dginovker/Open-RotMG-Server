@@ -3,6 +3,7 @@ import importlib.util
 import io
 import contextlib
 import json
+import re
 from pathlib import Path
 import tarfile
 import tempfile
@@ -17,6 +18,63 @@ spec.loader.exec_module(update)
 
 
 class UpdateTest(unittest.TestCase):
+
+    def test_closed_job_output_keeps_the_deploy_running_and_logged(self):
+        class Closed(io.StringIO):
+            def write(self, text):
+                raise BrokenPipeError(32, 'Broken pipe')
+        log = io.StringIO()
+        output = update.Output(Closed(), log)
+        print('{"restart_warning": "Server restarting in 180 seconds"}', file=output, flush=True)
+        print('{"service_restored": "a"}', file=output, flush=True)
+        lines = [json.loads(line) for line in log.getvalue().splitlines() if line]
+        self.assertEqual([line.get('output') for line in lines], [None, 'detached', None])
+        self.assertEqual(lines[-1], {'service_restored': 'a'})
+    def test_deploy_waits_for_a_running_scheduled_backup(self):
+        states = ['activating\n', 'activating\n', 'inactive\n']
+        with patch.object(update.subprocess, 'check_output', side_effect=states), \
+                patch.object(update.time, 'sleep') as sleep, \
+                patch.object(update, 'run', side_effect=RuntimeError('backup tests reached')), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            with self.assertRaisesRegex(RuntimeError, 'backup tests reached'):
+                update.install_backups(Path('/nonexistent-stage'))
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(output.getvalue().count('waiting_for_backup'), 2)
+        with patch.object(update.subprocess, 'check_output', return_value='failed\n'):
+            with self.assertRaisesRegex(RuntimeError, 'Backup service is failed'):
+                update.install_backups(Path('/nonexistent-stage'))
+
+    def test_low_priority_shadow_gets_minutes_to_become_ready_but_not_the_retention_grace(self):
+        clock = [0.0]
+        def health(url, timeout):
+            if clock[0] < 120:
+                raise OSError('starting')
+            return contextlib.nullcontext(io.StringIO('{"uptime_seconds": 120}'))
+        process = unittest.mock.Mock(**{'poll.return_value': None})
+        with patch.object(update.urllib.request, 'urlopen', side_effect=health), \
+                patch.object(update.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(update.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            self.assertEqual(update.ready(18939, process, update.SHADOW_READINESS_SECONDS)['uptime_seconds'], 120)
+            clock[0] = 0.0
+            with self.assertRaisesRegex(RuntimeError, 'readiness deadline'):
+                update.ready(18923)
+        grace = int(re.search(r'JOURNAL_RETENTION_GRACE[^=]*= std::time::Duration::from_secs\((\d+)\)',
+                              Path(__file__).parents[2].joinpath('src/server.rs').read_text())[1])
+        self.assertLess(update.SHADOW_READINESS_SECONDS + 20, grace)
+
+    def test_rehearsal_may_settle_live_world_events_only_as_origin_lost(self):
+        payload = {'event': 'e', 'kind': 'terminal', 'version': 1, 'content_fp': 'f', 'payload': 'p', 'payload_hash': 'h'}
+        before = {'world_events': [{**payload, 'status': 2, 'result': '{"allocations":1}'}],
+                  'world_entitlements': [{'event': 'e', 'ordinal': 0, 'status': 0}, {'event': 'other', 'ordinal': 0, 'status': 0}]}
+        lost = json.dumps({'reconciliation': {'disposition': 'origin_lost', 'previous_status': 2, 'previous_result': {'allocations': 1}}})
+        after = {'world_events': [{**payload, 'status': 3, 'result': lost}],
+                 'world_entitlements': [{'event': 'e', 'ordinal': 0, 'status': 2}, {'event': 'other', 'ordinal': 0, 'status': 0}]}
+        update.verify_migration(before, after)
+        for changed in [{**after, 'world_entitlements': [after['world_entitlements'][0], {'event': 'other', 'ordinal': 0, 'status': 2}]},
+                        {**after, 'world_events': [{**after['world_events'][0], 'payload': 'q'}]},
+                        {**after, 'world_events': [{**after['world_events'][0], 'result': lost.replace('"previous_status": 2', '"previous_status": 1')}]}]:
+            with self.assertRaises(RuntimeError):
+                update.verify_migration(before, changed)
 
     def test_superseded_restart_cancels_only_an_advertised_countdown(self):
         config = {'bind': '127.0.0.1:18923'}
@@ -36,6 +94,7 @@ class UpdateTest(unittest.TestCase):
                 with patch.object(update, 'LAST_BACKUP', root / 'last-success.json'), \
                         patch.object(update, 'run'), patch.object(update, 'rehearse'), \
                         patch.object(update, 'install_backups'), patch.object(update, 'files', return_value={}), \
+                        patch.object(update, 'current_hazards', return_value=[]), \
                         patch.object(update, 'main_revision', side_effect=['a' * 40, revision]), \
                         patch.object(update, 'warn_restart', return_value={'process': {}, 'receipt': {}} if warned else False), \
                         patch.object(update, 'restart_request', return_value={'state': 'consumed'}), \
@@ -80,7 +139,7 @@ class UpdateTest(unittest.TestCase):
                     for name, value in patches.items():
                         stack.enter_context(patch.object(update, name, value) if value else patch.object(update, name))
                     for name, kwargs in {'run': {'side_effect': lambda *a: calls.append(a)}, 'files': {'return_value': {}},
-                                         'main_revision': {'return_value': 'a' * 40}, 'warn_restart': {'return_value': {'process': {}, 'receipt': {}}},
+                                         'main_revision': {'return_value': 'a' * 40}, 'current_hazards': {'return_value': []}, 'warn_restart': {'return_value': {'process': {}, 'receipt': {}}},
                                          'restart_request': {'return_value': {'state': 'consumed'}},
                                          'stop_prepared': {'side_effect': error}, 'digest': {'return_value': 'sha'},
                                          'exchange': {'side_effect': lambda *a: calls.append(('exchange',))}}.items():

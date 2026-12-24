@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn vault_purchase_rollback_capacity_and_death_preserve_account_storage() {
     use crate::store::{InventoryWrite, Store};
-    let content = Arc::new(Content::load(std::path::Path::new("data")).unwrap());
+    let content = Arc::new(crate::world::test_content());
     let path = std::env::temp_dir().join(format!("vault-{}.db", rand::random::<u64>()));
     let store = Store::open(&path, &content).unwrap();
     let account = store
@@ -32,6 +32,7 @@ async fn vault_purchase_rollback_capacity_and_death_preserve_account_storage() {
     )
     .unwrap();
     world.name = "Vault".into();
+    world.xml.template = Some("vault".into());
     world.owner = Some(account);
     world
         .load_vaults(store.vaults(account).await.unwrap())
@@ -166,8 +167,9 @@ async fn vault_purchase_rollback_capacity_and_death_preserve_account_storage() {
 }
 
 fn fixture(item: u16, minutes: i32, count: i32) -> World {
-    let content = Arc::new(Content::load(std::path::Path::new("data")).unwrap());
+    let content = Arc::new(crate::world::test_content());
     let mut map = Map {
+        elevation: None,
         width: 4,
         height: 4,
         cells: vec![
@@ -195,6 +197,36 @@ fn merchant(world: &World) -> &Entity {
         .unwrap()
 }
 
+fn merchant_updates(inbox: &mut mpsc::Receiver<Packet>, seller: i32) -> BTreeMap<u8, i32> {
+    let mut published = BTreeMap::new();
+    while let Ok(packet) = inbox.try_recv() {
+        if packet.id != wire::NEW_TICK {
+            continue;
+        }
+        let mut r = wire::Reader::new(&packet.body);
+        r.i32().unwrap();
+        r.i32().unwrap();
+        for _ in 0..r.i16().unwrap() {
+            let entity = r.i32().unwrap();
+            r.f32().unwrap();
+            r.f32().unwrap();
+            for _ in 0..r.i16().unwrap() {
+                let key = r.u8().unwrap();
+                if matches!(key, 31 | 62) {
+                    r.utf().unwrap();
+                } else {
+                    let value = r.i32().unwrap();
+                    if entity == seller {
+                        published.insert(key, value);
+                    }
+                }
+            }
+        }
+        r.done().unwrap();
+    }
+    published
+}
+
 fn values(world: &World) -> Vec<(u8, i32)> {
     merchant(world).extra_stats.clone()
 }
@@ -208,7 +240,9 @@ fn merchant_snapshot_countdown_discount_and_unknown_prices() {
         (60_000, 5, 25, 90, 4),
         (120_000, 4, 25, 90, 4),
         (360_000, 0, 25, 90, 4),
-        (420_000, 0, 0, 120, 0),
+        (420_000, 6, 0, 120, 4),
+        (780_000, 0, 25, 90, 4),
+        (840_000, 6, 0, 120, 4),
     ] {
         world.now = now;
         world.merchant_step();
@@ -216,6 +250,7 @@ fn merchant_snapshot_countdown_discount_and_unknown_prices() {
             assert!(values(&world).contains(&stat), "at {now}: {stat:?}");
         }
         assert_eq!(merchant(&world).id, id);
+        assert!(merchant(&world).published);
     }
     let mut world = fixture(0xa50, 5, 3);
     assert!(values(&world).contains(&(45, 7)));
@@ -227,7 +262,10 @@ fn merchant_snapshot_countdown_discount_and_unknown_prices() {
     assert!(values(&fixture(0xb3e, 0, 1)).contains(&(44, 0)));
     let world = fixture(0xa00, 0, 1);
     assert!(!values(&world).iter().any(|(id, _)| matches!(id, 36 | 40)));
-    assert!(values(&fixture(0xc42, -1, 5)).contains(&(43, -1)));
+    let mut world = fixture(0xc42, -1, 5);
+    world.now = 86_400_000;
+    world.merchant_step();
+    assert!(values(&world).contains(&(43, -1)) && values(&world).contains(&(42, 5)));
     let mut world = fixture(0xb0f, i32::MAX, 3);
     assert!(values(&world).contains(&(43, i32::MAX)));
     world.now = 60_000;
@@ -271,11 +309,7 @@ async fn merchant_reservations_freeze_quotes_and_settle_once_atomically() {
     world.entities.get_mut(&seller).unwrap().extra_stats = saved_rank;
     let (packets, mut inbox) = mpsc::channel(64);
     let (lost, _) = watch::channel(None);
-    world.players.get_mut(&player).unwrap().tx = Some(Output {
-        trace: None,
-        packets,
-        lost,
-    });
+    world.players.get_mut(&player).unwrap().tx = Some(Output { packets, lost });
     world.step();
     world.step();
     while inbox.try_recv().is_ok() {}
@@ -305,32 +339,7 @@ async fn merchant_reservations_freeze_quotes_and_settle_once_atomically() {
     assert!(values(&world).contains(&(36, 90)));
     world.step();
     world.step();
-    let mut published = BTreeMap::new();
-    while let Ok(packet) = inbox.try_recv() {
-        if packet.id != wire::NEW_TICK {
-            continue;
-        }
-        let mut r = wire::Reader::new(&packet.body);
-        r.i32().unwrap();
-        r.i32().unwrap();
-        for _ in 0..r.i16().unwrap() {
-            let entity = r.i32().unwrap();
-            r.f32().unwrap();
-            r.f32().unwrap();
-            for _ in 0..r.i16().unwrap() {
-                let key = r.u8().unwrap();
-                if matches!(key, 31 | 62) {
-                    r.utf().unwrap();
-                } else {
-                    let value = r.i32().unwrap();
-                    if entity == seller {
-                        published.insert(key, value);
-                    }
-                }
-            }
-        }
-        r.done().unwrap();
-    }
+    let published = merchant_updates(&mut inbox, seller);
     assert_eq!(published.get(&43), Some(&5));
     assert_eq!(published.get(&44), Some(&25));
     assert_eq!(published.get(&36), Some(&90));
@@ -366,11 +375,29 @@ async fn merchant_reservations_freeze_quotes_and_settle_once_atomically() {
     assert_eq!(world.players[&player].character.items[slot], 0x131e);
     assert!(values(&world).contains(&(42, 1)));
     world.merchant_step();
-    assert!(!world.entities[&seller].published);
-    let error = world.buy(player, seller).err().unwrap();
-    assert!(format!("{error:#}").contains("expired"));
-    assert_eq!(store.load(account, original.id).await.unwrap().revision, 1);
-    assert_eq!(store.presentation(account).await.unwrap().credits, 0);
+    for stat in [(34, 0x131e), (42, 2), (43, 6), (44, 0), (36, 120)] {
+        assert!(values(&world).contains(&stat), "restocked {stat:?}");
+    }
+    assert!(world.entities[&seller].published);
+    db.execute("UPDATE accounts SET credits=120 WHERE id=?1", [account])
+        .unwrap();
+    let plan = world.buy(player, seller).unwrap();
+    let receipt = store
+        .purchase(settle(&plan), plan.purchase.as_ref().unwrap().1.clone())
+        .await
+        .unwrap();
+    assert_eq!(receipt, Some((2, 0)));
+    world.finish_purchase(plan, Ok(receipt)).unwrap();
+    world.step();
+    world.step();
+    let published = merchant_updates(&mut inbox, seller);
+    assert_eq!(published.get(&42), Some(&1));
+    assert_eq!(published.get(&43), Some(&6));
+    world.now = 840_000;
+    world.step();
+    world.step();
+    assert_eq!(merchant_updates(&mut inbox, seller).get(&42), Some(&2));
+    assert!(values(&world).contains(&(43, 6)) && world.entities[&seller].published);
     drop(db);
     drop(store);
     std::fs::remove_file(path).unwrap();

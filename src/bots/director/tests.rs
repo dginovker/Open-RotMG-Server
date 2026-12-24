@@ -17,7 +17,7 @@ fn blue_heavy_targets_keep_all_slots_and_class_relative_boundaries() {
 async fn population_uses_persisted_ranks_and_never_fills_missing_bands_with_veterans() {
     for exhausted in [false, true] {
         let (_dir, mut app) = crate::server::test_app();
-        app.bot_population = 10;
+        (app.bot_population, app.max_players) = (10, 10 + HUMAN_HEADROOM);
         let classes = app.content.classes.len() as i32;
         if exhausted {
             for mut profile in persona::PERSONAS
@@ -108,7 +108,9 @@ async fn population_skips_a_persona_whose_earlier_session_still_holds_the_accoun
         .map(|p| (p.identity, app.world.clock.now() + Duration::from_secs(60)))
         .collect();
     // Live: "account already has an active session" here terminated the bot-population worker.
-    fill(&app, &done, &mut online, &resting).await.unwrap();
+    fill(&app, &done, &mut online, &mut BTreeSet::new(), &resting)
+        .await
+        .unwrap();
     assert!(online.is_empty());
     drop(held);
 }
@@ -130,9 +132,16 @@ async fn drain_blocks_population_writes_and_shutdown_is_not_a_critical_exit() {
     let mut online = BTreeMap::from([(profile.identity, character.account)]);
     let mut resting = BTreeMap::new();
     lifecycle::drain::prepare(&app);
-    maintain(&app, &done, &mut departed, &mut online, &mut resting)
-        .await
-        .unwrap();
+    maintain(
+        &app,
+        &done,
+        &mut departed,
+        &mut online,
+        &mut BTreeSet::new(),
+        &mut resting,
+    )
+    .await
+    .unwrap();
     assert_eq!(departed.len(), 1);
     assert!(online.contains_key(profile.identity));
     assert_eq!(
@@ -251,9 +260,16 @@ async fn ordinary_session_logout_and_reopen_preserve_career_and_selected_living_
         done.send(exit).await.unwrap();
         let mut online = BTreeMap::from([(profile.identity, character.account)]);
         let mut resting = BTreeMap::new();
-        maintain(&app, &done, &mut departed, &mut online, &mut resting)
-            .await
-            .unwrap();
+        maintain(
+            &app,
+            &done,
+            &mut departed,
+            &mut online,
+            &mut BTreeSet::new(),
+            &mut resting,
+        )
+        .await
+        .unwrap();
         assert!(online.is_empty());
         assert!(resting[profile.identity] > app.world.clock.now() + Duration::from_secs(19 * 60));
         let wallet = app.store.presentation(character.account).await.unwrap();
@@ -480,4 +496,109 @@ async fn all_dead_legacy_personas_initialize_missing_intent_from_real_death_not_
     }
     drop(app);
     std::fs::remove_dir_all(scratch).unwrap();
+}
+
+#[tokio::test]
+async fn veteran_slots_admit_only_level_20s_beyond_the_rank_mix() {
+    let (_dir, mut app) = crate::server::test_app();
+    (app.bot_population, app.bot_veterans) = (3, 2);
+    let (done, _departed) = mpsc::channel(3);
+    let (mut online, mut veterans) = (BTreeMap::new(), BTreeSet::new());
+    fill(&app, &done, &mut online, &mut veterans, &BTreeMap::new())
+        .await
+        .unwrap();
+    assert_eq!((online.len(), veterans.len()), (3, 2));
+    for profile in persona::PERSONAS
+        .iter()
+        .filter(|p| veterans.contains(p.identity))
+    {
+        let character = runtime::persona_character(&app, *profile).await.unwrap();
+        assert_eq!(character.level, 20, "{}", profile.name);
+    }
+    app.shutdown.send_replace(true);
+}
+
+#[tokio::test]
+async fn missing_level_20s_do_not_starve_the_rank_bands() {
+    let (_dir, mut app) = crate::server::test_app();
+    (app.bot_population, app.bot_veterans) = (3, 2);
+    let mut resting = BTreeMap::new();
+    let later = app.world.clock.now() + Duration::from_secs(3600);
+    for profile in persona::PERSONAS.iter() {
+        if runtime::persona_character(&app, *profile)
+            .await
+            .unwrap()
+            .level
+            == 20
+        {
+            resting.insert(profile.identity, later);
+        }
+    }
+    let (done, _departed) = mpsc::channel(3);
+    let (mut online, mut veterans) = (BTreeMap::new(), BTreeSet::new());
+    fill(&app, &done, &mut online, &mut veterans, &resting)
+        .await
+        .unwrap();
+    assert!(veterans.is_empty());
+    assert_eq!(online.len(), targets(1).iter().sum::<usize>());
+    app.shutdown.send_replace(true);
+}
+
+#[tokio::test]
+async fn bots_leave_admission_headroom_for_humans() {
+    let (_dir, mut app) = crate::server::test_app();
+    (app.bot_population, app.bot_veterans, app.max_players) = (3, 0, HUMAN_HEADROOM + 2);
+    let (done, _departed) = mpsc::channel(3);
+    let mut online = BTreeMap::new();
+    fill(
+        &app,
+        &done,
+        &mut online,
+        &mut BTreeSet::new(),
+        &BTreeMap::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        online.len(),
+        2,
+        "bots stop where only the human headroom remains"
+    );
+    assert!(
+        app.try_claim(-7).unwrap().is_some(),
+        "a human still finds a slot"
+    );
+    app.shutdown.send_replace(true);
+}
+
+#[test]
+fn bots_yield_exactly_the_human_headroom_deficit() {
+    let online = BTreeMap::from([("a", 1), ("b", 2), ("c", 3), ("d", 4)]);
+    let none = BTreeSet::new();
+    assert!(yielders(72 - HUMAN_HEADROOM, 72, &online, &none).is_empty());
+    assert!(yielders(60, 72, &online, &none).is_empty());
+    let full = 72 - HUMAN_HEADROOM;
+    assert_eq!(yielders(full + 4, 72, &online, &none), [1, 2, 3, 4]);
+    assert_eq!(yielders(full + 2, 72, &online, &none), [1, 2]);
+    assert_eq!(
+        yielders(full + 2, 72, &online, &BTreeSet::from([1])),
+        [2],
+        "bots already yielding count toward the deficit"
+    );
+}
+
+#[tokio::test]
+async fn yielding_bot_session_becomes_due_before_its_deadline() {
+    let (_dir, mut app) = crate::server::test_app();
+    app.max_players = HUMAN_HEADROOM;
+    let _claim = app.try_claim(5).unwrap().unwrap();
+    let later = Some(app.world.clock.now() + Duration::from_secs(3600));
+    assert!(!session_due(&app, later, 5));
+    yield_capacity(&app, &BTreeMap::from([("a", 5)]));
+    assert!(session_due(&app, later, 5));
+    assert!(
+        !session_due(&app, None, 5),
+        "human sessions have no deadline"
+    );
+    app.shutdown.send_replace(true);
 }

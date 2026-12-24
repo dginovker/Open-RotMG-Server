@@ -5,7 +5,7 @@ use crate::{
         lifecycle::{self, CloseReason},
     },
     store::Character,
-    world::Output,
+    world::{Output, TransferReservation},
 };
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -70,7 +70,7 @@ async fn decide_before_social(
     app.cctv.decided(
         view,
         &decision,
-        cctv::reason(brain.activity, &decision, view, &app.content),
+        brain.reason(brain.activity, &decision, view, &app.content),
         &brain.intent,
         brain,
         &app.content,
@@ -148,7 +148,7 @@ async fn decide_before_social(
     Ok((!held).then_some(decision))
 }
 
-fn held_movement(grid: &Grid, from: Pos, goal: Pos, distance: f32) -> Option<Pos> {
+pub(super) fn held_movement(grid: &Grid, from: Pos, goal: Pos, distance: f32) -> Option<Pos> {
     let length = from.distance(goal).min(distance);
     // Short key holds fit corners where no full reaction-length octant fits.
     (0..4)
@@ -170,7 +170,7 @@ fn held_movement(grid: &Grid, from: Pos, goal: Pos, distance: f32) -> Option<Pos
         .min_by(|a, b| a.distance(goal).total_cmp(&b.distance(goal)))
 }
 
-fn execute_inputs(
+pub(super) fn execute_inputs(
     w: &mut crate::world::World,
     session: (i32, i32, i32),
     movement: Option<Pos>,
@@ -179,16 +179,20 @@ fn execute_inputs(
     reaction: u64,
 ) -> Result<Option<crate::world::InventoryPlan>> {
     w.bot_inputs(session, movement, aim, reaction)?;
-    let item = item.filter(|_| {
-        w.players[&session.0]
-            .inputs
-            .as_ref()
-            .is_none_or(|i| i.composition.phase == 0)
+    let p = &w.players[&session.0];
+    // XP saves run almost continuously in combat; inventory writes retry next decision instead of failing the route.
+    let item = item.filter(|action| {
+        p.inputs.as_ref().is_none_or(|i| i.composition.phase == 0)
+            && (matches!(action, Action::Use { slot: 1, .. }) || !p.save_in_flight())
     });
-    let item = if let Some(Action::Use { slot: 1, x, y }) = item {
+    if let Some(Action::Use { slot: 1, x, y }) = item {
         use crate::content::Ability;
         let p = &w.players[&session.0];
         let ability = w.content.get(p.character.items[1] as u16)?;
+        let trap = ability
+            .abilities
+            .iter()
+            .any(|a| matches!(a, Ability::Trap { .. }));
         let aimed = ability.abilities.iter().any(|a| {
             !matches!(
                 a,
@@ -215,14 +219,28 @@ fn execute_inputs(
         } else {
             Pos { x, y }
         };
-        Some(Action::Use {
+        // The tracked cursor can still be over blocked ground even when the selected target isn't.
+        if trap && !w.walkable(point) {
+            tracing::debug!(
+                player = session.0,
+                ?point,
+                "autonomous trap waiting for a walkable cursor"
+            );
+            return Ok(None);
+        }
+        let action = Action::Use {
             slot: 1,
             x: point.x,
             y: point.y,
-        })
-    } else {
-        item
-    };
+        };
+        return match w.autonomous_action(session.0, action) {
+            Err(error) if error.downcast_ref::<CloseReason>() == Some(&CloseReason::Controller) => {
+                tracing::warn!(player = session.0, %error, ?point, "autonomous ability rejected; movement retained");
+                Ok(None)
+            }
+            result => result,
+        };
+    }
     item.map(|action| w.autonomous_action(session.0, action))
         .transpose()
         .map(Option::flatten)
@@ -288,6 +306,11 @@ async fn public_call(
                 .chat
                 .filter(|text| !events::loot_report(text))
                 .map(str::to_owned)
+                .or_else(|| {
+                    (brain.activity != Activity::Survive)
+                        .then(|| brain.holiday.line.take())
+                        .flatten()
+                })
         };
         if let Some(text) = text {
             let _ = brain
@@ -362,7 +385,7 @@ async fn public_call(
                 }
                 if text.starts_with("hexed;") {
                     ensure!(
-                        current.map.name == "Mad Lab"
+                        current.map.template.as_deref() == Some("mad-lab")
                             && current.character.conditions
                                 & crate::condition::bit(crate::condition::HEXED)
                                 != 0,
@@ -370,7 +393,10 @@ async fn public_call(
                     );
                 }
                 if text == "blue water clears the green pool" {
-                    ensure!(current.map.name == "Mad Lab", "public call context changed");
+                    ensure!(
+                        current.map.template.as_deref() == Some("mad-lab"),
+                        "public call context changed"
+                    );
                 }
                 let portal = match text.as_str() {
                     "pc here" => Some(0x717),
@@ -379,7 +405,7 @@ async fn public_call(
                     _ => None,
                 };
                 ensure!(
-                    portal.is_none_or(|kind| current.map.name == "Realm"
+                    portal.is_none_or(|kind| current.map.template.as_deref() == Some("realm")
                         && current.objects.iter().any(|p| p.kind == kind)),
                     "public call portal left view"
                 );
@@ -472,7 +498,7 @@ async fn enter_admitted(
     let vault = if app
         .world
         .in_world(world)
-        .call(|w| Ok(w.name == "Vault"))
+        .call(|w| Ok(w.template_id() == Some("vault")))
         .await?
     {
         Some(app.store.vaults(character.account).await?)
@@ -512,11 +538,7 @@ async fn enter_admitted(
             }
             let id = w.enter_admitted(
                 character,
-                Some(Output {
-                    trace: None,
-                    packets,
-                    lost,
-                }),
+                Some(Output { packets, lost }),
                 position,
                 presentation,
                 legendary,
@@ -845,6 +867,37 @@ pub(super) async fn start_test_persona(
     .await?;
     Ok(character)
 }
+async fn reserve_journey_transfer(
+    app: &App,
+    brain: &mut Brain,
+    view: &PlayerView,
+    portal: Option<i32>,
+) -> Result<(i32, i32, Vec<u8>, TransferReservation)> {
+    let id = view.session.player;
+    let request = app
+        .world
+        .directory(move |d| {
+            let (account, character, destination) = d.destination(id, portal)?;
+            let (time, key, _) = d.issue(account, character, destination)?;
+            d.bind_exit(id, portal, &key)?;
+            let reservation = d.reserve_transfer(key.clone())?;
+            Ok((destination, time, key, reservation))
+        })
+        .await;
+    if let Err(error) = &request {
+        brain.portal = None;
+        let excluded_until_tick = portal
+            .and_then(|target| view.objects.iter().find(|o| o.id == target))
+            .map(|o| {
+                let until = view.tick + 100;
+                brain.blocked.insert(tile(o.position), until);
+                until
+            });
+        tracing::warn!(player=id,?portal,%error,portal_excluded=excluded_until_tick.is_some(),?excluded_until_tick,"autonomous transfer rejected before departure; will reassess");
+    }
+    request
+}
+
 pub(super) async fn start_selected(
     app: &App,
     profile: Profile,
@@ -992,7 +1045,7 @@ pub(super) async fn launch(
                         }
                     }
                     if let Some(selected) = selected { ensure!(view.session.character == selected, "selected autonomous character changed"); }
-                    if view.map.name=="Nexus" && brain.agreement.as_ref().is_none_or(|a|a.waiting.is_none()) && brain.group_lost_since.is_some_and(|since|view.time_ms.saturating_sub(since)>=30000) {
+                    if view.map.template.as_deref() == Some("nexus") && brain.agreement.as_ref().is_none_or(|a|a.waiting.is_none()) && brain.group_lost_since.is_some_and(|since|view.time_ms.saturating_sub(since)>=30000) {
                         app.society.lock().expect("adventure registry poisoned").leave(account);
                         brain.group_lost_since=None;
                         tracing::info!(account,"autonomous rendezvous timed out; continuing independently");
@@ -1030,7 +1083,7 @@ pub(super) async fn launch(
                         brain.mind.revision = app.store.save_bot_mind(brain.mind.clone()).await?;
                         lifecycle::finalize(&app, id, CloseReason::Controller)?.wait().await?;
                         if selected.is_some() { return Ok(()); }
-                        if until.is_some_and(|deadline| app.world.clock.now() >= deadline) {
+                        if director::session_due(&app, until, account) {
                             retired = true;
                             return Ok(());
                         }
@@ -1059,12 +1112,15 @@ pub(super) async fn launch(
                         } else { None };
                         if let Some(reason) = reason { dialogue::end_agreement(&app, &mut brain, reason).await; }
                     }
-                    if brain.crowd.bands.observe(&view, &app.content, &mut brain.mind.godlands, brain.profile.knows_minimap) { brain.mind.revision = app.store.save_bot_mind(brain.mind.clone()).await?; }
+                    if brain.crowd.bands.observe(&view, &app.content, &mut brain.mind.godlands, brain.profile.knows_minimap, brain.profile.identity) { brain.mind.revision = app.store.save_bot_mind(brain.mind.clone()).await?; }
+                    brain.holiday.date = app.world.clock.utc_date();
+                    brain.holiday.minute = app.world.clock.utc_minute();
+                    brain.holiday.humans = {
+                        let society = app.society.lock().expect("adventure registry poisoned");
+                        view.objects.iter().filter(|o| o.account.is_some_and(|a| !society.inhabitant(a))).map(|o| o.id).collect()
+                    };
+                    brain.holiday.observe(&view, &app.content, persona::seed(brain.profile.identity));
                     while let Some((packet, received_view)) = deferred_market.take().or_else(||output.try_recv().ok().map(|p|(p,view.clone()))) {
-                        if packet.id == crate::wire::GOTO {
-                            app.world.for_player(id).call(move |w| w.acknowledge_autonomous_goto(id)).await?;
-                            continue;
-                        }
                         app.cctv.heard(name.as_str(), id, &packet)?;
                         let settled_view = if matches!(packet.id,12|23|67) { Some(app.world.player_view(id).await?) } else { None };
                         let social_view = settled_view.as_ref().unwrap_or(&received_view);
@@ -1151,9 +1207,9 @@ pub(super) async fn launch(
                     }
                     brain.proposing=pending.as_ref().is_some_and(|p|matches!(p.request.plan,Some(adventures::Plan::Invite{..})))
                         || ready_reply.as_ref().is_some_and(|(r,_,_)|matches!(r.plan,Some(adventures::Plan::Invite{..})));
-                    let ending = until.is_some_and(|deadline| app.world.clock.now() >= deadline)
+                    let ending = director::session_due(&app, until, account)
                         && pending.is_none() && ready_reply.is_none() && brain.draft.is_none() && director::may_finish(&app, &mut brain, &view);
-                    if ending && view.map.name == "Nexus" {
+                    if ending && view.map.template.as_deref() == Some("nexus") {
                         retired = true;
                         break;
                     }
@@ -1194,7 +1250,7 @@ pub(super) async fn launch(
                         tracing::info!(account,name=name.as_str(),"session finished; returning to Nexus before logout");
                         app.cctv.decided(&view, &decision, "session finished; returning to Nexus before logout".into(), &serde_json::json!({"goal":null,"plan":"End this session","step":"Return to Nexus before logout","mode":"necessary","reason":"session deadline reached","resume":null}), &brain, &app.content);
                     }
-                    if events::shared(&view.map.name) {
+                    if events::shared(view.map.template.as_deref()) {
                         tracing::info!(account,character=view.session.character,world=%view.map.name,tick=view.tick,time_ms=view.time_ms,
                             hp=view.character.hp,max_hp=view.character.stats[0],mp=view.character.mp,recovery=profile.recovery,
                             held_health=view.character.items.iter().skip(4).filter(|k|**k==0xa22).count(),
@@ -1224,14 +1280,25 @@ pub(super) async fn launch(
                     brain.destination = decision.movement;
                     let diagnostic = format!("movement={:?} cursor={:?} item={:?}", decision.movement, decision.aim, decision.item);
                     let input_session = (id, account, view.session.character);
-                    let input_grid = brain.navigation.clone().context("virtual input navigation missing")?;
-                    let held_distance = (combat::speed(&view) * profile.reaction as f32 * 0.05).max(0.5);
+                    let input_grid = brain.hazard_movement.take().or_else(|| brain.navigation.clone()).context("virtual input navigation missing")?;
+                    let held_distance = combat::held_distance(&view, profile.reaction);
                     let movement = decision.journey.is_none().then_some(decision.movement).flatten();
                     let aim = decision.journey.is_none().then_some(decision.aim).flatten();
                     let item = decision.journey.is_none().then_some(decision.item).flatten();
+                    let preferred_quest = view.quest.filter(|quest| {
+                        brain.unreachable.get(quest).is_none_or(|until| view.time_ms >= *until)
+                            && (matches!(brain.goal, Goal::Hunt(id) | Goal::Fight(id) if id == *quest)
+                                || view.inputs.as_ref().is_some_and(|inputs| inputs.preferred_quest == Some(*quest)))
+                    });
+                    let unreachable_targets = brain.unreachable.clone();
                     match server::inventory(&app, id, move |w| {
                         let movement = movement.and_then(|goal| held_movement(&input_grid, w.players[&id].pos, goal, held_distance));
-                        execute_inputs(w, input_session, movement, aim, item, profile.reaction)
+                        let plan = execute_inputs(w, input_session, movement, aim, item, profile.reaction)?;
+                        let inputs = w.players.get_mut(&id).expect("controller input owner").inputs.as_mut()
+                            .expect("accepted controller inputs");
+                        inputs.preferred_quest = preferred_quest;
+                        inputs.unreachable_targets = unreachable_targets;
+                        Ok(plan)
                     }).await? {
                         Ok(true) => {
                             let after = app.world.player_view(id).await?;
@@ -1262,31 +1329,19 @@ pub(super) async fn launch(
                             Journey::Portal(_) | Journey::Nexus => {
                                 let portal = match journey { Journey::Portal(portal) => Some(portal), Journey::Nexus => None, Journey::Regroup(_) => unreachable!() };
                                 let portal_kind = portal.and_then(|target| view.objects.iter().find(|o| o.id == target).map(|o| o.kind));
-                                let request = app.world.directory(move |d| {
-                                    let (account, character, destination) = d.destination(id, portal)?;
-                                    let (time, key, _) = d.issue(account, character, destination)?;
-                                    d.bind_exit(id,portal,&key)?;
-                                    let reservation=d.reserve_transfer(key.clone())?;
-                                    Ok((destination, time, key,reservation))
-                                }).await;
-                                let (destination, time, key,reservation) = match request {
-                                    Ok(request) => request,
-                                    Err(error) => {
-                                        brain.portal = None;
-                                        tracing::warn!(player=id,?portal,%error,"autonomous transfer rejected before departure");
-                                        continue;
-                                    }
+                                let Ok((destination, time, key,reservation)) = reserve_journey_transfer(&app, &mut brain, &view, portal).await else {
+                                    continue;
                                 };
                                 admission = Some(key.clone());
                                 dialogue::cancel(&mut pending);
                                 ready_reply = None;
                                 dialogue::end_agreement(&app, &mut brain, "world changed").await;
-                                lifecycle::finalize_transfer(&app, id,reservation)?.wait().await?;
+                                lifecycle::finalize_transfer(&app, id,reservation)?.wait_transfer().await?;
                                 let previous = view.session.character;
                                 let plan = std::mem::take(&mut brain.plan);
                                 let sought = brain.mind.market.sought;
                                 // A Vault errand belongs to the same Nexus market visit.
-                                let visit = (matches!((view.map.name.as_str(), portal_kind), ("Nexus", Some(0x720)) | ("Vault", None))).then(|| brain.mind.market.clone());
+                                let visit = (matches!((view.map.template.as_deref(), portal_kind), (Some("nexus"), Some(0x720)) | (Some("vault"), None))).then(|| brain.mind.market.clone());
                                 (id, output, sender, brain) = reenter(&app, profile, account, &mut owner, _entry, Reentry::Portal { destination, time, key, session: crate::world::view::Session { world: view.session.world, player: view.session.player, account: view.session.account, character: view.session.character }, selected }).await?;
                                 brain.plan = plan;
                                 brain.mind.market.sought = sought;

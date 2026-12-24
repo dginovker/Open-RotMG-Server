@@ -169,7 +169,9 @@ impl AccountSave {
         Ok(saved)
     }
     pub fn validate(&self) -> Result<()> {
-        if let Some(email) = &self.email {ensure!(accounts::email(email)? == *email, "invalid saved email");}
+        if let Some(email) = &self.email {
+            ensure!(accounts::email(email)? == *email, "invalid saved email");
+        }
         ensure!(
             self.format == 1 && self.content == "123.5.1" && self.exported_at > 0,
             "unsupported account save format/content/time"
@@ -269,6 +271,7 @@ impl AccountSave {
     }
 }
 pub(crate) fn export(db: &Connection, account: i32, base: [i32; 8]) -> Result<AccountSave> {
+    world_events::portable_ready(db, account, world_events::PortableSave::Export)?;
     ensure!(
         !db.query_row(
             "SELECT EXISTS(SELECT 1 FROM shore_bots WHERE account=?1)",
@@ -387,7 +390,13 @@ pub(crate) fn export(db: &Connection, account: i32, base: [i32; 8]) -> Result<Ac
         |r| r.get(0),
     )?;
     let (unused,spent):(i64,i64)=db.query_row("SELECT count(*) FILTER(WHERE used_request IS NULL),count(*) FILTER(WHERE used_request IS NOT NULL) FROM discord_realm_close_tokens WHERE account=?1",[account],|r|Ok((r.get(0)?,r.get(1)?)))?;
-    let email = db.query_row("SELECT email FROM credentials WHERE account=?1", [account], |r| r.get::<_,String>(0)).optional()?;
+    let email = db
+        .query_row(
+            "SELECT email FROM credentials WHERE account=?1",
+            [account],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?;
     let saved = AccountSave {
         format: 1,
         content: "123.5.1".into(),
@@ -535,7 +544,7 @@ pub(crate) fn check_expected(
 pub(crate) fn preview(db: &Connection, save: &AccountSave) -> Result<ImportResult> {
     let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     ensure!(
-        matches!(version, 21..=23),
+        matches!(version, 21..=25),
         "unsupported local preview schema {version}"
     );
     let existing: Option<i32> = if version == 21 {
@@ -548,11 +557,16 @@ pub(crate) fn preview(db: &Connection, save: &AccountSave) -> Result<ImportResul
         )
         .optional()?
     };
+    if let Some(account) = existing {
+        world_events::portable_ready(db, account, world_events::PortableSave::Replace)?;
+    }
     let next: i32 = db.query_row("SELECT coalesce(max(id),0)+1 FROM accounts", [], |r| {
         r.get(0)
     })?;
     let account = existing.unwrap_or(next);
-    let login = save.email.clone().context("This export has no account email. Export your registered account again before importing.")?;
+    let login = save.email.clone().context(
+        "This export has no account email. Export your registered account again before importing.",
+    )?;
     let name = if save.name_chosen {
         save.name.clone()
     } else {
@@ -907,9 +921,12 @@ impl Store {
 pub(crate) fn verify_database(db: &Connection, content: &Content) -> Result<()> {
     let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     ensure!(
-        matches!(version, 21..=23),
+        matches!(version, 21..=25),
         "unsupported local snapshot schema {version}"
     );
+    if version >= 25 {
+        world_events::validate_state(db)?;
+    }
     if version >= 22 {
         migrate(db, version)?;
     } else {

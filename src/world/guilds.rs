@@ -17,7 +17,7 @@ impl Directory {
             .context("Guild sender world missing.")?;
         let p = &world.players[&id];
         ensure!(
-            p.active() && p.character.hp > 0 && !p.pending,
+            p.active() && p.character.hp > 0 && p.live_actions_unlocked(),
             "Busy, dead or departing players cannot manage guilds."
         );
         Ok((

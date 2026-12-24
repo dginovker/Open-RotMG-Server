@@ -8,6 +8,8 @@ pub struct Config {
     #[serde(skip)]
     pub desktop: bool,
     pub bind: SocketAddr,
+    #[serde(default)]
+    pub native: Option<Native>,
     pub origin: String,
     #[serde(default)]
     pub bot_view_origin: Option<String>,
@@ -30,8 +32,12 @@ pub struct Config {
     pub bot_llm: bool,
     #[serde(default = "default_bot_population")]
     pub bot_population: usize,
+    /// Slots within bot_population reserved for level-20 personas, outside the rank mix.
+    #[serde(default)]
+    pub bot_veterans: usize,
     #[serde(default = "default_bot_session_seconds")]
     pub bot_session_seconds: [u64; 2],
+    #[serde(default = "rand::random")]
     pub realm_seed: u64,
     #[serde(default = "default_realm_count")]
     pub realm_count: usize,
@@ -46,6 +52,13 @@ fn supplied_generation<'de, D: serde::Deserializer<'de>>(
 ) -> std::result::Result<Option<String>, D::Error> {
     String::deserialize(input).map(Some)
 }
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Native {
+    pub bind: SocketAddr,
+    pub host: String,
+}
+
 fn default_realm_count() -> usize {
     2
 }
@@ -69,6 +82,7 @@ impl Config {
         let mut shore_bots = None;
         let mut bot_llm = None;
         let mut client_dir = None;
+        let mut data_dir = None;
         let mut state_dir = None;
         let mut test_state = false;
         let mut args = args.iter();
@@ -116,6 +130,12 @@ impl Config {
                         args.next().context("--client requires a directory")?,
                     ));
                 }
+                "--data" => {
+                    ensure!(data_dir.is_none(), "duplicate --data");
+                    data_dir = Some(PathBuf::from(
+                        args.next().context("--data requires a directory")?,
+                    ));
+                }
                 "--state" | "--test-state" => {
                     ensure!(state_dir.is_none(), "duplicate state directory");
                     if arg == "--test-state" {
@@ -126,7 +146,7 @@ impl Config {
                     ));
                 }
                 _ => anyhow::bail!(
-                    "usage: openrotmg [--desktop --config ABS_FILE | --config FILE] [--port PORT] [--dev-control] [--shore-bots | --no-shore-bots] [--bot-llm | --no-bot-llm] [--client DIR] [--state DIR] [--realm-seed SEED]"
+                    "usage: openrotmg [--desktop --config ABS_FILE | --config FILE] [--port PORT] [--dev-control] [--shore-bots | --no-shore-bots] [--bot-llm | --no-bot-llm] [--client DIR] [--data DIR] [--state DIR] [--realm-seed SEED]"
                 ),
             }
         }
@@ -143,13 +163,14 @@ impl Config {
             Self {
                 desktop: false,
                 bind: "127.0.0.1:18923".parse()?,
+                native: None,
                 origin: "http://127.0.0.1:18923".into(),
                 bot_view_origin: Some("http://127.0.0.1:18923".into()),
                 data: root.join("data"),
                 client: root
                     .parent()
                     .context("workspace parent missing")?
-                    .join("client"),
+                    .join("client/web"),
                 state: root.join(".local"),
                 operational_state: None,
                 pre_migration_backup: None,
@@ -160,6 +181,7 @@ impl Config {
                 shore_bots: true,
                 bot_llm: false,
                 bot_population: default_bot_population(),
+                bot_veterans: 0,
                 bot_session_seconds: default_bot_session_seconds(),
                 realm_seed: rand::random(),
                 realm_count: default_realm_count(),
@@ -167,6 +189,9 @@ impl Config {
         };
         if let Some(client) = client_dir {
             config.client = client;
+        }
+        if let Some(data) = data_dir {
+            config.data = data;
         }
         if let Some(state) = state_dir {
             config.state = state;
@@ -242,6 +267,24 @@ impl Config {
                 "pre_migration_backup requires an absolute UTF-8 file path without traversal or controls"
             );
         }
+        if let Some(native) = &self.native {
+            ensure!(
+                !self.desktop,
+                "offline desktop servers forbid public native sockets"
+            );
+            ensure!(
+                native.bind.port() == 2050,
+                "native game clients require port 2050"
+            );
+            let authority: axum::http::uri::Authority =
+                native.host.parse().context("invalid native host")?;
+            ensure!(
+                authority.host() == native.host
+                    && authority.port().is_none()
+                    && !native.host.contains('@'),
+                "native host must be a hostname or IP without a port"
+            );
+        }
         if self.desktop {
             ensure!(
                 !control && !self.test_state,
@@ -307,6 +350,10 @@ impl Config {
             "bot_session_seconds must be an ordered range between 30 and 86400 seconds"
         );
         ensure!(
+            self.bot_veterans <= self.bot_population,
+            "bot_veterans cannot exceed bot_population"
+        );
+        ensure!(
             self.bot_population <= crate::bots::persona_count(),
             "bot_population exceeds the {} catalogued personas",
             crate::bots::persona_count()
@@ -329,6 +376,35 @@ impl Config {
 mod bot_view_tests {
     use super::*;
     #[test]
+    fn native_socket_is_opt_in_and_requires_the_client_port_and_a_bare_host() {
+        let (mut config, _) = Config::load(&[]).unwrap();
+        assert!(config.native.is_none());
+        config.native = Some(Native {
+            bind: "127.0.0.1:2050".parse().unwrap(),
+            host: "game.example.test".into(),
+        });
+        config.validate(false).unwrap();
+        for host in [
+            "",
+            "https://game.example.test",
+            "game.example.test:2050",
+            "user@game.example.test",
+        ] {
+            config.native.as_mut().unwrap().host = host.into();
+            assert!(config.validate(false).is_err(), "{host}");
+        }
+        config.native.as_mut().unwrap().host = "game.example.test".into();
+        config.native.as_mut().unwrap().bind.set_port(2051);
+        assert!(
+            config
+                .validate(false)
+                .unwrap_err()
+                .to_string()
+                .contains("port 2050")
+        );
+    }
+
+    #[test]
     fn initial_realm_count_accepts_one_to_eight_without_changing_player_limit() {
         let (mut config, _) = Config::load(&[]).unwrap();
         assert_eq!(config.realm_count, 2);
@@ -348,6 +424,13 @@ mod bot_view_tests {
                     .contains("initial realm_count")
             );
         }
+    }
+
+    #[test]
+    fn deployment_config_draws_a_fresh_realm_seed_on_each_load() {
+        let json = include_str!("../scripts/deploy/config.json");
+        let load_seed = || serde_json::from_str::<Config>(json).unwrap().realm_seed;
+        assert_ne!(load_seed(), load_seed());
     }
 
     #[test]

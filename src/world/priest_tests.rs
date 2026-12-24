@@ -2,8 +2,9 @@ use super::*;
 use crate::condition;
 
 fn fixture(tome: u16) -> (World, [i32; 3]) {
-    let content = Arc::new(Content::load(std::path::Path::new("data")).unwrap());
+    let content = Arc::new(crate::world::test_content());
     let map = Map {
+        elevation: None,
         width: 32,
         height: 32,
         cells: vec![
@@ -53,7 +54,7 @@ fn cast(world: &mut World, id: i32) -> Result<()> {
 
 #[tokio::test]
 async fn priest_unlock_requires_wizard_five_and_keeps_dead_characters_dead() {
-    let content = Content::load(std::path::Path::new("data")).unwrap();
+    let content = crate::world::test_content();
     for level in [4, 5] {
         let store = crate::store::Store::open(std::path::Path::new(":memory:"), &content).unwrap();
         let guid = format!("priest-unlock-{level}");
@@ -127,6 +128,81 @@ fn priest_tiers_heal_only_in_range_and_spend_once() {
         w.players.get_mut(&ally).unwrap().character.hp = 669;
         cast(&mut w, caster).unwrap();
         assert_eq!(w.players[&ally].character.hp, 670);
+    }
+}
+
+#[test]
+fn priest_tome_heals_caster_and_ally_during_progress_saves_and_through_publication() {
+    let (mut w, [caster, ally, _]) = fixture(0xa33);
+    let (packets, mut rx) = tokio::sync::mpsc::channel(16);
+    let (lost, _) = tokio::sync::watch::channel(None);
+    w.players.get_mut(&ally).unwrap().tx = Some(Output { packets, lost });
+    for target in [caster, ally] {
+        w.players
+            .get_mut(&target)
+            .unwrap()
+            .queue_experience(10, None, false)
+            .unwrap();
+    }
+    let plans = w.pending_progress_where(|id, _| id == caster || id == ally);
+    assert_eq!(plans.len(), 2);
+    let pos = w.players[&caster].pos;
+    assert!(
+        w.native_use_item(
+            caster,
+            0,
+            Slot {
+                object: caster,
+                slot: 1,
+                kind: 0xa33,
+            },
+            pos,
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(w.players[&caster].character.mp, 220);
+    let feedback: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .map(|p| p.id)
+        .collect();
+    for (target, snapshot) in plans {
+        assert_eq!(snapshot.hp, 100);
+        assert_eq!(w.players[&target].character.hp, 350);
+        w.finish_progress(target, snapshot).unwrap();
+        assert_eq!(w.players[&target].character.exp, 10);
+        assert_eq!(w.players[&target].character.hp, 350);
+    }
+    assert!(feedback.contains(&wire::NOTIFICATION));
+    assert!(feedback.contains(&wire::SHOW_EFFECT));
+    assert_eq!(w.players[&caster].character.mp, 220);
+}
+
+#[test]
+fn priest_tome_excludes_inventory_pending_and_quarantined_progress_targets() {
+    let (mut w, [caster, inventory, quarantined]) = fixture(0xa33);
+    let pos = w.players[&inventory].pos;
+    let kind = w.players[&inventory].character.items[0];
+    let _plan = w
+        .drop_item(
+            inventory,
+            Slot {
+                object: inventory,
+                slot: 0,
+                kind,
+            },
+        )
+        .unwrap();
+    let q = w.players.get_mut(&quarantined).unwrap();
+    q.pos = pos;
+    q.queue_experience(10, None, false).unwrap();
+    assert_eq!(w.pending_progress_where(|id, _| id == quarantined).len(), 1);
+    w.poison(quarantined, "injected progress failure".into())
+        .unwrap();
+
+    cast(&mut w, caster).unwrap();
+    assert_eq!(w.players[&caster].character.hp, 350);
+    for target in [inventory, quarantined] {
+        assert_eq!(w.players[&target].character.hp, 100);
     }
 }
 

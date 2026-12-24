@@ -2,13 +2,15 @@ use super::movement_tests::fixture;
 use super::*;
 use crate::condition::{self, bit};
 
-fn shot(w: &World, owner: i32, kind: u16, index: u8) -> Bullet {
+pub(super) fn shot(w: &World, owner: i32, kind: u16, index: u8) -> Bullet {
     let spec = w.content.get(kind).unwrap().projectiles[&index].clone();
     Bullet {
+        damage_origin: enemy_damage::DamageOrigin::nonplayer(),
         owner,
         source_kind: kind,
         id: 255,
         friendly: false,
+        client_shot_ms: None,
         start: Pos { x: 8.5, y: 8.5 },
         pos: Pos { x: 8.5, y: 8.5 },
         angle: 0.,
@@ -16,8 +18,28 @@ fn shot(w: &World, owner: i32, kind: u16, index: u8) -> Bullet {
         damage: spec.min,
         spec,
         hit: BTreeSet::new(),
-        hit_enemy: false,
     }
+}
+
+#[test]
+fn autonomous_view_reports_committed_damage_for_three_seconds_despite_healing() {
+    let (mut w, id) = fixture(0x18, false);
+    w.players.get_mut(&id).unwrap().controller = Controller::Autonomous;
+    let mut b = shot(&w, 999, 0x654, 0);
+    b.damage = 50;
+    w.now = 50;
+    for _ in 0..2 {
+        w.damage_player(id, &b, false).unwrap();
+    }
+    let p = w.players.get_mut(&id).unwrap();
+    p.character.hp = 200;
+    w.now = 3000;
+    w.area_damage(0x654, b.pos, 4., 25).unwrap();
+    assert_eq!(w.player_view(1, id, 3000).unwrap().bot_damage_3s, 125);
+    w.now = 3050;
+    assert_eq!(w.player_view(1, id, 3050).unwrap().bot_damage_3s, 25);
+    w.now = 6000;
+    assert_eq!(w.player_view(1, id, 6000).unwrap().bot_damage_3s, 0);
 }
 
 #[test]
@@ -78,6 +100,111 @@ fn native_hits_keep_effects_separate_from_hp_protection_and_consume_once() {
             );
         }
     }
+}
+
+#[test]
+fn mad_lab_green_vat_hex_lasts_until_blue_vat() {
+    use crate::dungeon::lab::{DEHEXXER, HEXXER};
+
+    let (mut w, id) = fixture(0x18, false);
+    let hexed = bit(condition::HEXED);
+    let pos = w.players[&id].pos;
+    w.spawn_entity(HEXXER, pos, vec![]).unwrap();
+    for _ in 0..4 {
+        w.step();
+    }
+    assert_eq!(w.players[&id].conditions(w.now) & hexed, hexed);
+    let away = Pos { x: 24.5, y: 24.5 };
+    w.players.get_mut(&id).unwrap().pos = away;
+    for _ in 0..40 {
+        w.step();
+    }
+    assert_eq!(
+        w.players[&id].conditions(w.now) & hexed,
+        hexed,
+        "hex wore off outside the blue vat"
+    );
+    w.spawn_entity(DEHEXXER, away, vec![]).unwrap();
+    for _ in 0..4 {
+        w.step();
+    }
+    assert_eq!(w.players[&id].conditions(w.now) & hexed, 0);
+}
+
+#[test]
+fn mad_lab_blue_vat_clears_client_predicted_enforcer_stun() {
+    use crate::dungeon::lab::{DEHEXXER, GOOD_VAT};
+
+    let (mut w, id) = fixture(GOOD_VAT, false);
+    w.name = "Mad Lab".into();
+    let p = w.players.get_mut(&id).unwrap();
+    let (packets, mut output) = mpsc::channel(64);
+    p.tx = Some(Output {
+        packets,
+        lost: watch::channel(None).0,
+    });
+    let pos = p.pos;
+    w.spawn_entity(DEHEXXER, pos, vec![]).unwrap();
+    let mut client_conditions = -1;
+    let mut receive = |client_conditions: &mut i32| {
+        while let Ok(packet) = output.try_recv() {
+            if packet.id != wire::NEW_TICK {
+                continue;
+            }
+            let mut r = wire::Reader::new(&packet.body);
+            r.take(8).unwrap();
+            for _ in 0..r.i16().unwrap() {
+                let entity = r.i32().unwrap();
+                r.take(8).unwrap();
+                for _ in 0..r.i16().unwrap() {
+                    let stat = r.u8().unwrap();
+                    if matches!(stat, 31 | 62) {
+                        r.utf().unwrap();
+                    } else {
+                        let value = r.i32().unwrap();
+                        if entity == id && stat == 29 {
+                            *client_conditions = value;
+                        }
+                    }
+                }
+            }
+            r.done().unwrap();
+        }
+    };
+    for _ in 0..4 {
+        w.step();
+    }
+    receive(&mut client_conditions);
+    assert_eq!(client_conditions, 0);
+    let b = shot(&w, 999, 0x0982, 0);
+    assert_eq!(b.spec.effects, [(condition::STUNNED, 1000)]);
+    assert!(native_hits::expect_shoot_ack(
+        w.players.get_mut(&id).unwrap(),
+        vec![b.clone()],
+        &w.clock
+    ));
+    w.acknowledge_shoot(id, 1000).unwrap();
+    w.native_player_hit(id, b.owner, b.id).unwrap();
+    let stunned = bit(condition::STUNNED);
+    assert_eq!(w.players[&id].conditions(w.now) & stunned, stunned);
+    // The 123.5.1 client ORs projectile effects on contact, independently of NEW_TICK.
+    client_conditions |= stunned;
+    for _ in 0..2 {
+        w.step();
+    }
+    assert!(!w.players[&id].statuses.contains_key(&condition::STUNNED));
+    receive(&mut client_conditions);
+    let first_tick_conditions = client_conditions;
+    for _ in 0..20 {
+        w.step();
+        receive(&mut client_conditions);
+    }
+    assert_eq!(client_conditions & stunned, 0, "native stun never cleared");
+    assert_eq!(
+        first_tick_conditions & stunned,
+        0,
+        "blue vat clear was delayed"
+    );
 }
 
 #[test]
@@ -305,7 +432,7 @@ fn selected_bows_keep_individual_projectiles_and_enemy_only_piercing() {
             assert!(item.bonuses.is_empty());
             assert!(spec.multi_hit && !spec.armor_piercing && !spec.passes_cover);
             let targets =
-                [10.5, 13.5].map(|x| w.spawn_entity(0x21b, Pos { x, y: 8.5 }, vec![]).unwrap());
+                [10.5, 13.5].map(|x| w.spawn_entity(0x206, Pos { x, y: 8.5 }, vec![]).unwrap());
             for target in targets {
                 w.entities.get_mut(&target).unwrap().hp = 2000;
             }
@@ -341,7 +468,7 @@ fn selected_swords_keep_damage_spread_cadence_and_first_target_collision() {
         let (mut w, id) = fixture(0x18, false);
         w.now = 1000;
         let targets = [9.5, 10.5].map(|x| {
-            let target = w.spawn_entity(0x21b, Pos { x, y: 8.5 }, vec![]).unwrap();
+            let target = w.spawn_entity(0x206, Pos { x, y: 8.5 }, vec![]).unwrap();
             w.entities.get_mut(&target).unwrap().hp = 10000;
             target
         });
@@ -471,7 +598,7 @@ fn selected_staves_keep_individual_damage_cadence_waves_and_collision() {
         for cover in [false, true] {
             let (mut w, id) = fixture(0x18, false);
             let targets =
-                [9.3, 10.5].map(|x| w.spawn_entity(0x21b, Pos { x, y: 8.5 }, vec![]).unwrap());
+                [9.3, 10.5].map(|x| w.spawn_entity(0x206, Pos { x, y: 8.5 }, vec![]).unwrap());
             if cover {
                 w.spawn_entity(0x100, Pos { x: 8.5, y: 8.5 }, vec![])
                     .unwrap();
@@ -513,7 +640,7 @@ fn multihit_and_cover_flags_preserve_distinct_targets_and_once_only_hits() {
     ] {
         let (mut w, id) = fixture(0x18, false);
         let targets =
-            [10.5, 13.5].map(|x| w.spawn_entity(0x21b, Pos { x, y: 8.5 }, vec![]).unwrap());
+            [10.5, 13.5].map(|x| w.spawn_entity(0x206, Pos { x, y: 8.5 }, vec![]).unwrap());
         if let Some(kind) = cover {
             w.spawn_entity(kind, Pos { x: 9.5, y: 8.5 }, vec![])
                 .unwrap();
@@ -542,7 +669,7 @@ fn multihit_and_cover_flags_preserve_distinct_targets_and_once_only_hits() {
         }
         assert_eq!(
             w.players[&id].character.lifetime.projectile_hits,
-            u64::from(expected[0])
+            expected.iter().filter(|hit| **hit).count() as u64
         );
     }
 }
@@ -553,7 +680,7 @@ fn daggers_keep_selected_piercing_cover_range_and_spirit_parity() {
         for cover in [false, true] {
             let (mut w, id) = fixture(0x18, false);
             let targets =
-                [10.5, 11.5].map(|x| w.spawn_entity(0x21b, Pos { x, y: 8.5 }, vec![]).unwrap());
+                [10.5, 11.5].map(|x| w.spawn_entity(0x206, Pos { x, y: 8.5 }, vec![]).unwrap());
             for target in targets {
                 w.entities.get_mut(&target).unwrap().hp = 2000;
             }
@@ -592,10 +719,110 @@ fn daggers_keep_selected_piercing_cover_range_and_spirit_parity() {
             assert!(w.bullets.iter().all(|b| b.owner != id));
             assert_eq!(
                 w.players[&id].character.lifetime.projectile_hits,
-                u64::from(!cover)
+                if cover {
+                    0
+                } else if kind == 0xc22 {
+                    targets.len() as u64
+                } else {
+                    1
+                }
             );
         }
     }
+}
+
+#[test]
+fn near_entities_preserves_padded_row_and_stack_order() {
+    let (mut world, _) = fixture(0x18, false);
+    for (x, y) in [(8.5, 9.5), (0.5, 0.5), (8.4, 8.4), (8.5, 8.5), (31.5, 31.5)] {
+        world.spawn_entity(0x20e, Pos { x, y }, vec![]).unwrap();
+    }
+    for ((ax, ay), (bx, by)) in [
+        ((8.5_f32, 8.5_f32), (8.5_f32, 8.5_f32)),
+        ((32., 32.), (-1., -1.)),
+        ((32., 32.), (33., 33.)),
+        ((33., 33.), (33., 33.)),
+        ((-3., -2.), (-2., -2.)),
+    ] {
+        let mut expected = Vec::new();
+        for y in (ay.min(by) as i32 - 1).max(0)..=(ay.max(by) as i32 + 1).min(world.map.height - 1)
+        {
+            for x in
+                (ax.min(bx) as i32 - 1).max(0)..=(ax.max(bx) as i32 + 1).min(world.map.width - 1)
+            {
+                expected.extend_from_slice(world.cells.ids((y * world.map.width + x) as usize));
+            }
+        }
+        let observed: Vec<_> = world
+            .near_entities(Pos { x: ax, y: ay }, Pos { x: bx, y: by })
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(observed, expected);
+    }
+}
+
+#[test]
+fn visibility_timestamp_changes_only_when_a_shooter_reenters_view() {
+    let (mut world, observer) = fixture(0x18, false);
+    let shooter = world
+        .spawn_entity(0x64a, Pos { x: 12.5, y: 8.5 }, vec![])
+        .unwrap();
+    world.now = 50;
+    world.updates(observer, false).unwrap();
+    assert_eq!(world.players[&observer].known_since[&shooter], 50);
+
+    world.now = 100;
+    world.updates(observer, false).unwrap();
+    assert_eq!(world.players[&observer].known_since[&shooter], 50);
+
+    world
+        .position_entity(shooter, Pos { x: 29.5, y: 8.5 })
+        .unwrap();
+    world.updates(observer, false).unwrap();
+    assert!(!world.players[&observer].known_since.contains_key(&shooter));
+
+    world.now = 150;
+    world
+        .position_entity(shooter, Pos { x: 12.5, y: 8.5 })
+        .unwrap();
+    world.updates(observer, false).unwrap();
+    assert_eq!(world.players[&observer].known_since[&shooter], 150);
+}
+
+#[test]
+fn hostile_projectiles_keep_player_order_across_buckets_and_skip_new_deaths() {
+    let (mut world, human) = fixture(0x18, false);
+    let mut character = world.players[&human].character.clone();
+    let mut add_bot = |character_id, x| {
+        character.account = character_id;
+        character.id = character_id;
+        let id = world.enter(character.clone(), None).unwrap();
+        let player = world.players.get_mut(&id).unwrap();
+        player.pos = Pos { x, y: 8.5 };
+        player.controller = Controller::Qa;
+        id
+    };
+    let first = add_bot(2, 8.5);
+    let second = add_bot(3, 7.5);
+    assert!(human < first && first < second);
+    world.players.get_mut(&human).unwrap().pos = Pos { x: 8., y: 8.5 };
+
+    let mut lethal = shot(&world, 999, 0x64a, 0);
+    lethal.start = Pos { x: 8., y: 8.5 };
+    lethal.pos = lethal.start;
+    lethal.spec.speed = 0.;
+    lethal.damage = 250;
+    let mut following = lethal.clone();
+    following.id = 0;
+    following.damage = 40;
+    world.bullets = vec![lethal, following];
+    world.step();
+
+    assert_eq!(world.players[&human].character.hp, 200);
+    assert_eq!(world.players[&human].overlaps.len(), 2);
+    assert!(world.players[&first].death_pending);
+    assert_eq!(world.players[&second].character.hp, 160);
+    assert!(world.bullets.is_empty());
 }
 
 #[test]
@@ -644,56 +871,6 @@ fn night_elf_selected_multihit_crosses_players_and_native_reports_commit_once() 
             assert_eq!(w.players[&id].character.hp, 200 - damage);
         }
     }
-}
-
-#[test]
-fn nomad_primary_cycle_and_selected_blind_are_independent() {
-    let (mut w, player) = fixture(0x18, false);
-    let mut clocks = crate::encounter::attacks::Clocks::default();
-    for age in (0..10600).step_by(50) {
-        let shots = crate::encounter::phased_attacks(0x6c6, 140, 1., age);
-        let phase = age % 5300;
-        let magic = phase < 3100;
-        let elapsed = if magic { phase } else { phase - 3100 };
-        let interval = if magic { 500 } else { 700 };
-        let due = elapsed >= interval && elapsed % interval == 0;
-        assert_eq!(
-            shots.len(),
-            if due { if magic { 3 } else { 1 } } else { 0 },
-            "age={age}"
-        );
-        let schedule = crate::encounter::attacks::schedule(0x6c6, 140, age).unwrap();
-        assert_eq!(
-            clocks.due(&schedule, age).len(),
-            usize::from(due),
-            "age={age}"
-        );
-        for (i, (index, angle)) in shots.iter().enumerate() {
-            assert_eq!(*index, u8::from(!magic));
-            let expected = 1.
-                + if magic {
-                    (i as f32 - 1.) * 11f32.to_radians()
-                } else {
-                    0.
-                };
-            assert!((angle - expected).abs() < 0.0001);
-        }
-    }
-    w.now = 1000;
-    let b = shot(&w, 999, 0x6c6, 1);
-    assert_eq!((b.damage, b.spec.effects.clone()), (30, vec![(8, 1500)]));
-    assert!(native_hits::expect_shoot_ack(
-        w.players.get_mut(&player).unwrap(),
-        vec![b],
-        &w.clock
-    ));
-    w.acknowledge_shoot(player, 1000).unwrap();
-    w.native_player_hit(player, 999, 255).unwrap();
-    assert_eq!(w.players[&player].character.hp, 170);
-    assert_ne!(w.players[&player].conditions(2499) & bit(8), 0);
-    assert_eq!(w.players[&player].conditions(2500) & bit(8), 0);
-    w.native_player_hit(player, 999, 255).unwrap();
-    assert_eq!(w.players[&player].character.hp, 170);
 }
 
 #[test]
@@ -803,7 +980,7 @@ fn reported_native_enemy_hits_land_once_within_projectile_reach() {
     let (mut w, id) = fixture(0x18, false);
     w.now = 1000;
     let [near, far, weak] = [(12.5, 8.5), (25.5, 8.5), (11.5, 6.5)]
-        .map(|(x, y)| w.spawn_entity(0x21b, Pos { x, y }, vec![]).unwrap());
+        .map(|(x, y)| w.spawn_entity(0x206, Pos { x, y }, vec![]).unwrap());
     for (target, hp) in [(near, 2000), (far, 2000), (weak, 20)] {
         w.entities.get_mut(&target).unwrap().hp = hp;
     }
@@ -818,23 +995,25 @@ fn reported_native_enemy_hits_land_once_within_projectile_reach() {
         b.id = bullet;
         b.angle = -std::f32::consts::FRAC_PI_2;
         b.damage = 30;
-        w.bullets.push(b);
+        b.client_shot_ms = Some(1000);
+        w.client_bullets.push(b);
     };
     fire(&mut w, 1);
-    w.native_enemy_hit(id, 1, far, false).unwrap();
+    w.native_enemy_hit(id, 1000, 1, far, false).unwrap();
     assert_eq!(
         w.entities[&far].hp, 2000,
         "hit beyond the projectile's reach"
     );
-    w.native_enemy_hit(id, 1, near, false).unwrap();
+    w.native_enemy_hit(id, 1000, 1, near, false).unwrap();
     assert_eq!(w.entities[&near].hp, 1970, "reported hit was not applied");
-    w.native_enemy_hit(id, 1, near, false).unwrap();
+    w.native_enemy_hit(id, 1000, 1, near, false).unwrap();
     assert_eq!(w.entities[&near].hp, 1970, "one bullet hit twice");
     fire(&mut w, 2);
-    w.native_enemy_hit(id, 2, weak, true).unwrap();
+    w.native_enemy_hit(id, 1000, 2, weak, true).unwrap();
     for _ in 0..12 {
         w.step();
     }
+    crate::world::xml::tests::drain_events(&mut w).unwrap();
     assert!(
         !w.entities.contains_key(&weak),
         "predicted kill did not land"
@@ -842,4 +1021,190 @@ fn reported_native_enemy_hits_land_once_within_projectile_reach() {
     assert!(w.players[&id].predicted_deaths.is_empty());
     assert_eq!(w.entities[&near].hp, 1970);
     assert_eq!(w.players[&id].character.lifetime.projectile_hits, 2);
+}
+
+#[test]
+fn hp_less_tutorial_guns_take_counted_hits_and_never_die() {
+    let (mut w, id) = fixture(0x18, false);
+    w.now = 1000;
+    let gun = w
+        .spawn_entity(0x0802, Pos { x: 11.5, y: 6.5 }, vec![])
+        .unwrap();
+    w.updates(id, false).unwrap();
+    // No HP stats: the client keeps its 200 HP default instead of predicting a kill at 0 HP.
+    let stats = w.stats(gun, id).unwrap();
+    assert_eq!(i16::from_be_bytes([stats[12], stats[13]]), 2);
+    let p = w.players.get_mut(&id).unwrap();
+    p.character.shots = 1;
+    p.character.lifetime.shots = 1;
+    let mut b = shot(&w, id, 0xa14, 0);
+    b.friendly = true;
+    b.id = 1;
+    b.client_shot_ms = Some(1000);
+    w.client_bullets.push(b);
+    w.native_enemy_hit(id, 1000, 1, gun, false).unwrap();
+    w.step();
+    assert!(w.entities.contains_key(&gun), "Tutorial Gun was destroyed");
+    // June 2012 footage: piercing shots into the guns gave a new Archer 400% accuracy.
+    assert_eq!(w.players[&id].character.lifetime.projectile_hits, 1);
+}
+
+#[test]
+fn native_sword_hit_survives_a_competing_overlap_and_late_delivery() {
+    let (mut w, id) = fixture(0x18, false);
+    w.now = 1000;
+    let origin = Pos { x: 8.8, y: 8.5 };
+    let overlap = w
+        .spawn_entity(0x206, Pos { x: 9.2, y: 8.5 }, vec![])
+        .unwrap();
+    let target = w
+        .spawn_entity(0x206, Pos { x: 9.2, y: 9.2 }, vec![])
+        .unwrap();
+    w.entities.get_mut(&overlap).unwrap().hp = 1000;
+    let p = w.players.get_mut(&id).unwrap();
+    p.character.class = 0x31f;
+    p.character.items[0] = 0xa02;
+    p.character.base = [200, 100, 41, 5, 38, 37, 21, 42];
+    w.updates(id, false).unwrap();
+    let bullet = w.players[&id].next_bullet;
+    w.native_shoot_received(
+        id,
+        (1000, w.attack_epoch + Duration::from_millis(1000)),
+        bullet,
+        0xa02,
+        origin,
+        0.,
+    )
+    .unwrap();
+    for _ in 0..8 {
+        w.step();
+    }
+    w.native_enemy_hit(id, 1351, bullet, overlap, false)
+        .unwrap();
+    w.native_enemy_hit(id, 1300, bullet, target, true).unwrap();
+    w.native_enemy_hit(id, 1300, bullet, overlap, false)
+        .unwrap();
+    w.step();
+    crate::world::xml::tests::drain_events(&mut w).unwrap();
+    assert!(
+        !w.entities.contains_key(&target),
+        "client-selected target reappeared"
+    );
+    assert_eq!(
+        w.entities[&overlap].hp, 1000,
+        "server overlap or invalid report spent the native shot"
+    );
+    assert_eq!(w.players[&id].character.lifetime.projectile_hits, 1);
+}
+
+#[test]
+fn selected_boss_projectiles_preserve_return_reach_and_parametric_motion() {
+    let content = crate::world::test_content();
+    let near = |actual: (f32, f32), expected: (f32, f32)| {
+        assert!(
+            (actual.0 - expected.0).abs() < 0.0001 && (actual.1 - expected.1).abs() < 0.0001,
+            "{actual:?} != {expected:?}"
+        );
+    };
+    // Firing trigger ranges are not the client-defined outward reach of returning shots.
+    for (kind, index, reach, turn_ms) in [
+        (crate::dungeon::tomb::NUT, 1, 8., 2000.),
+        (crate::dungeon::tomb::NUT, 2, 8., 2000.),
+        (crate::dungeon::tomb::NUT, 3, 4., 2000.),
+        (crate::dungeon::tomb::NUT, 4, 8., 2000.),
+        (crate::dungeon::tomb::GEB, 1, 7.2, 1800.),
+        (crate::dungeon::tomb::BES, 1, 15., 2500.),
+    ] {
+        let shot = &content.get(kind).unwrap().projectiles[&index];
+        assert!(shot.boomerang && shot.multi_hit && !shot.passes_cover);
+        assert_eq!(shot.lifetime, 2. * turn_ms);
+        for (time, distance) in [
+            (0., 0.),
+            (turn_ms / 2., reach / 2.),
+            (turn_ms, reach),
+            (turn_ms * 1.5, reach / 2.),
+            (turn_ms * 2., 0.),
+        ] {
+            near(shot.offset(0, 0., time), (distance, 0.));
+            near(
+                shot.offset(1, std::f32::consts::FRAC_PI_2, time),
+                (0., distance),
+            );
+        }
+    }
+    let fireball = &content.get(crate::dungeon::tomb::GEB).unwrap().projectiles[&4];
+    assert!(fireball.parametric && !fireball.multi_hit);
+    for id in 0..4 {
+        let x = 3. * 0.5_f32.sqrt() * if id % 2 == 0 { -1. } else { 1. };
+        let y = if id < 2 { 3. } else { -3. };
+        near(fireball.offset(id, 0., 250.), (x, y));
+        near(
+            fireball.offset(id, std::f32::consts::FRAC_PI_2, 250.),
+            (-y, x),
+        );
+        near(fireball.offset(id, 0., 2000.), (0., 0.));
+    }
+}
+
+#[test]
+fn quest_boss_volleys_reach_only_players_within_their_reach() {
+    let size = 128;
+    let map = Map {
+        elevation: Some(vec![200; size * size].into()),
+        width: size as i32,
+        height: size as i32,
+        cells: vec![
+            crate::content::Cell {
+                ground: 0x18,
+                object: None,
+                config: String::new(),
+                terrain: 0,
+                region: 0,
+            };
+            size * size
+        ],
+        spawns: vec![(8.5, 8.5)],
+    };
+    let mut w =
+        World::in_domain(Arc::new(test_content()), Arc::new(map), WorldDomain::Realm).unwrap();
+    w.clock.set_paused(true);
+    let shrine = w
+        .spawn_entity(0xd56, Pos { x: 20.5, y: 64.5 }, vec![])
+        .unwrap();
+    let reach = w.content.get(0xd56).unwrap().projectiles[&0].reach();
+    let mut inboxes = Vec::new();
+    for (account, distance) in [(11, 10.), (12, PLAYER_VIEW_RADIUS + reach - 0.5), (13, 60.)] {
+        let id = movement_tests::test_player(&mut w);
+        let (packets, rx) = tokio::sync::mpsc::channel(4096);
+        let (lost, _) = tokio::sync::watch::channel(None);
+        let p = w.players.get_mut(&id).unwrap();
+        p.character.account = account;
+        p.tx = Some(Output { packets, lost });
+        p.pos = Pos {
+            x: 20.5 + distance,
+            y: 64.5,
+        };
+        p.lab_conditions = bit(condition::INVULNERABLE);
+        inboxes.push((id, rx));
+    }
+    for _ in 0..20 {
+        w.step();
+        for &(id, _) in &inboxes {
+            assert!(w.players[&id].known.contains(&shrine));
+            while !w.players[&id].shoot_acks.is_empty() {
+                w.acknowledge_shoot(id, w.now as i32).unwrap();
+            }
+        }
+    }
+    let volleys: Vec<usize> = inboxes
+        .iter_mut()
+        .map(|(_, rx)| {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .filter(|p| p.id == 19 && p.body[1..5] == shrine.to_be_bytes())
+                .count()
+        })
+        .collect();
+    assert!(volleys[0] > 0);
+    assert_eq!(volleys[1], volleys[0]);
+    assert_eq!(volleys[2], 0);
 }

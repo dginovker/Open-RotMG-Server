@@ -40,7 +40,7 @@ impl Directory {
         p.death_started = false;
         p.death_lifetime = None;
         // Stay untargetable and reject inventory/input changes until the owned Nexus transfer consumes its grant.
-        p.departing = true;
+        p.mark_departing(id);
         p.statuses.clear();
         p.bot_goal = None;
         p.bot_aim = None;

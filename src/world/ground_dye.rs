@@ -1,10 +1,19 @@
 use super::*;
 
-#[derive(Clone)]
+#[derive(Clone, Serialize)]
 pub(super) struct Reservation {
+    #[serde(serialize_with = "journal_bag")]
     bag: Entity,
     expiry: u64,
     textures: [u32; 2],
+}
+
+fn journal_bag<S: serde::Serializer>(
+    bag: &Entity,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serde_json::json!({"entity":bag,"drop_slots":bag.drop_slots,"drop_source":bag.drop_source})
+        .serialize(serializer)
 }
 
 impl Reservation {
@@ -27,8 +36,9 @@ impl World {
                     .is_some_and(|expiry| *expiry > self.now),
             controller("appearance source must be an ephemeral ground bag, not a Vault chest")
         );
+        // Consuming ground dye reserves both appearance and inventory writes.
         ensure!(
-            cooperative::ready(p) && p.known.contains(&bag.id),
+            !p.save_in_flight() && cooperative::ready(p) && p.known.contains(&bag.id),
             controller("appearance source is not known to a ready player")
         );
         Ok(Reservation {
@@ -52,8 +62,10 @@ impl World {
             .entities
             .get(&source.bag.id)
             .context("ground dye source disappeared")?;
+        // A progress write cannot authorize consuming the reserved dye.
         ensure!(
             p.pending
+                && !p.progress_started
                 && p.active()
                 && p.character.hp > 0
                 && p.character.id == plan.character

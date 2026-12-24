@@ -502,7 +502,9 @@ impl Life {
         if self.gift.is_some() {
             return Some(idle());
         }
+        // Owner, Nov 2026: bots asked each other for heals and potions in the Nexus, where players did not.
         if v.elapsed_ms >= self.next_request
+            && v.map.template.as_deref() != Some("nexus")
             && let Some(p) = v.objects.iter().find(|p| {
                 p.hp > 0
                     && p.account.is_some_and(|a| self.known(a))
@@ -527,7 +529,7 @@ impl Life {
                 .get_or_insert_with(|| format!("{}, good to see you again", p.name));
             self.remember(v, account, p.name.clone(), Interaction::Recognized, 0);
         }
-        if v.map.name == "Nexus"
+        if v.map.template.as_deref() == Some("nexus")
             && let Some(p) = v
                 .objects
                 .iter()
@@ -996,6 +998,29 @@ mod tests {
     use super::*;
     use crate::bots::runtime::tests::actor;
     use crate::world::TradeAction;
+
+    #[test]
+    fn hurt_bots_ask_a_known_priest_for_heals_outside_the_nexus_only() {
+        let (_, mut v) = crate::bots::quest_tests::fixture();
+        let priest = &mut v.objects[0];
+        (priest.kind, priest.account, priest.name, priest.hp) =
+            (PRIEST, Some(2), "Healer".into(), 100);
+        priest.position = v.position;
+        v.character.hp = 1;
+        let mut life = Life::default();
+        life.remember(&v, 2, "Healer".into(), Interaction::HealedBy, 50);
+        for (map, template, asked) in [("Nexus", "nexus", false), ("Realm", "realm", true)] {
+            v.map.name = map.into();
+            v.map.template = Some(template.into());
+            (life.outgoing, life.next_request) = (None, 0);
+            life.decide(&v);
+            assert_eq!(
+                life.outgoing.as_deref() == Some("Healer, heal please"),
+                asked,
+                "{map}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn gift_kind_health_history_requires_commit_and_applies_once() {

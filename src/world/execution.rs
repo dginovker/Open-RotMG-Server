@@ -23,6 +23,8 @@ pub(super) struct Resident {
 type PortalDisplay = (String, Vec<(u8, i32)>, bool);
 #[derive(Clone)]
 pub(super) struct Snapshot {
+    pub instance: String,
+    pub name: String,
     pub players: BTreeMap<i32, Resident>,
     pub admissions_empty: bool,
     pub realm_return: Option<i32>,
@@ -31,19 +33,22 @@ pub(super) struct Snapshot {
     pub bullets: usize,
     pub now: u64,
     pub tick: u64,
+    pub realm_tick_mean: Option<(Instant, u64)>,
     pub occupancy: usize,
     pub max_players: usize,
     pub admission_open: bool,
     pub bags_empty: bool,
     pub critical: bool,
-    pub portals_pending: bool,
-    pub chamber_at: Option<u64>,
+    pub portal_ids: std::collections::BTreeSet<i32>,
+    pub events: Vec<(i32, u16)>,
     pub portal_displays: BTreeMap<i32, PortalDisplay>,
     pub published: Instant,
 }
 impl Snapshot {
     fn capture(world: &World) -> Self {
         Self {
+            instance: world.xml.instance.clone(),
+            name: world.name.clone(),
             players: world
                 .players
                 .iter()
@@ -60,7 +65,7 @@ impl Snapshot {
                 .collect(),
             admissions_empty: world.admissions.is_empty(),
             realm_return: match world.return_route {
-                Some(super::DungeonReturn::Realm(id)) => Some(id),
+                Some(super::DungeonReturn::Realm { origin, .. }) => Some(origin),
                 _ => None,
             },
             entities: world.entities.len(),
@@ -68,22 +73,23 @@ impl Snapshot {
             bullets: world.bullets.len(),
             now: world.now,
             tick: world.tick,
+            realm_tick_mean: world.realm_tick_mean,
             occupancy: world.occupancy(),
             max_players: world.max_players,
             admission_open: world.admission_open,
             bags_empty: world.bag_expiry.is_empty(),
-            critical: !world.critical_deaths.is_empty(),
-            portals_pending: !world.portal_requests.is_empty(),
-            chamber_at: if world.name == "Oryx's Castle" && world.cleared {
-                world
-                    .actors()
-                    .filter(|e| e.kind == 0xd7a)
-                    .map(|e| e.next_aux)
-                    .min()
-            } else {
-                None
-            },
-            portal_displays: if world.name == "Nexus" {
+            critical: !world.critical_deaths.is_empty() || world.event_waiting.is_some(),
+            portal_ids: world.portal_ids.clone(),
+            // Unspawned event roots wait outside `entities`, so live roots are exactly the spawned events.
+            events: (world.quest_ids.iter().map(|id| &world.entities[id]))
+                .filter(|e| {
+                    e.quest == Some(e.id)
+                        && world.xml_game().site_role(e.kind)
+                            == Some(crate::content::game::SiteRole::Event)
+                })
+                .map(|e| (e.id, e.kind))
+                .collect(),
+            portal_displays: if world.template_id() == Some("nexus") {
                 world
                     .actors()
                     .filter(|e| e.kind == 0x712)
@@ -96,7 +102,7 @@ impl Snapshot {
         }
     }
     pub(super) fn needs_coordinator(&self) -> bool {
-        self.critical || self.portals_pending
+        self.critical
     }
 }
 #[derive(Default)]

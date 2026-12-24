@@ -61,7 +61,7 @@ impl Adventure {
     pub(super) fn phase(&self, v: &PlayerView) -> Phase {
         if self.finished {
             Phase::Finished
-        } else if matches!(v.map.name.as_str(), "Nexus" | "Vault") {
+        } else if matches!(v.map.template.as_deref(), Some("nexus") | Some("vault")) {
             Phase::Preparing
         } else if self.members.iter().any(|m| {
             m.account != v.session.account
@@ -116,6 +116,7 @@ pub(crate) struct Society {
     ignored: BTreeMap<i32, BTreeSet<i32>>,
     next_call: u64,
     pub(super) speech: dialogue::PublicSpeech,
+    pub(super) yielding: BTreeSet<i32>,
 }
 impl Society {
     pub(super) fn register(&mut self, account: i32, lists: crate::store::AccountLists) {
@@ -125,12 +126,16 @@ impl Society {
             .insert(account, lists[0].iter().copied().take(4).collect());
         self.ignored.insert(account, lists[1].clone());
     }
+    pub(super) fn inhabitant(&self, account: i32) -> bool {
+        self.actors.contains(&account)
+    }
     pub(super) fn unregister(&mut self, account: i32) {
         self.leave(account);
         self.actors.remove(&account);
         self.friends.remove(&account);
         self.ignored.remove(&account);
         self.cooldown.remove(&account);
+        self.yielding.remove(&account);
     }
     pub(super) fn leave(&mut self, account: i32) {
         self.offers
@@ -200,7 +205,13 @@ impl Society {
             }
             o.answer_started = true;
             self.cooldown.insert(v.session.account, now + 90000);
-            return Some(Plan::Answer(o.clone()));
+            let plan = Plan::Answer(o.clone());
+            if o.purpose == Purpose::Speed && brain.prefers_godlands(v) {
+                let owner = o.to.clone();
+                self.apply(owner, plan, false, None, now);
+                return None;
+            }
+            return Some(plan);
         }
         if now < self.next_call
             || self
@@ -233,7 +244,8 @@ impl Society {
             Purpose::Equipment
         } else if v.character.level < 14 {
             Purpose::Experience
-        } else if progression::ready(v, content, 0x718)
+        } else if !brain.prefers_godlands(v)
+            && progression::ready(v, content, 0x718)
             && v.character.base_stats[4] < content.classes[&v.character.class].caps[4]
         {
             Purpose::Speed
@@ -454,9 +466,55 @@ impl Society {
         peers
     }
 }
+#[cfg(test)]
+#[test]
+fn godlands_farmer_does_not_start_or_accept_a_speed_outing() {
+    let (c, mut v) = quest_tests::fixture();
+    v.character.level = 20;
+    v.character.items[2] = 2656;
+    let target = &mut v.objects[0];
+    target.kind = v.character.class;
+    target.position = center((12, 10));
+    target.account = Some(2);
+    target.level = Some(20);
+    target.hp = 500;
+    target.max_hp = 500;
+    target.equipped.clone_from(&v.character.items);
+    let mut society = Society::default();
+    society.actors.extend([1, 2]);
+    let mut brain = Brain::new(ARCHETYPES[0], &v);
+    brain.crowd.bands.observe(
+        &v,
+        &c,
+        &mut brain.mind.godlands,
+        true,
+        brain.profile.identity,
+    );
+    assert!(progression::ready(&v, &c, 0x718));
+    assert!(society.next(&brain, &v, &c, false).is_none());
+    society.apply(
+        Member {
+            account: 2,
+            name: "Peer".into(),
+        },
+        Plan::Invite {
+            peer: Member {
+                account: 1,
+                name: "Farmer".into(),
+            },
+            purpose: Purpose::Speed,
+        },
+        false,
+        None,
+        v.elapsed_ms,
+    );
+    assert!(society.next(&brain, &v, &c, false).is_none());
+    assert!(society.offers.is_empty() && society.trips.is_empty());
+}
+
 pub(super) fn ready(v: &PlayerView, content: &Content) -> bool {
     v.character.level >= 1
-        && matches!(v.map.name.as_str(), "Realm" | "Nexus")
+        && matches!(v.map.template.as_deref(), Some("realm") | Some("nexus"))
         && v.character.hp * 4 >= v.character.stats[0] * 3
         && v.character.mp * 3 >= v.character.stats[1]
         && !v.objects.iter().any(|o| {

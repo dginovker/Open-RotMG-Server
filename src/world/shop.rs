@@ -27,7 +27,19 @@ fn price(item: &Object) -> Option<(i32, u8)> {
         0xaa9 | 0xaf3 => (190, 1),
         0xaf1 => (180, 1),
         0xaef => (690, 1),
-        _ if item.class == "Dye" => (if item.name.contains("Cloth") { 120 } else { 60 }, 0),
+        _ if item.class == "Dye" => {
+            // The provisional price groups include primary dyes and patterned secondary cloths.
+            (
+                if item.textures[0].is_some()
+                    || item.textures[1].is_some_and(|texture| texture >> 24 != 1)
+                {
+                    120
+                } else {
+                    60
+                },
+                0,
+            )
+        }
         _ => return None,
     })
 }
@@ -42,6 +54,8 @@ fn value(e: &Entity, stat: u8) -> Result<i32> {
 
 pub(super) struct Offer {
     deadline: Option<u64>,
+    count: i32,
+    minutes: i32,
     new: bool,
     price: Option<i32>,
     discount: i32,
@@ -87,30 +101,46 @@ impl Offer {
         if let Some(price) = price {
             changed |= put(e, 36, price);
         }
-        if self.expired(now) {
-            changed |= put(e, 42, 0) | e.published;
-            e.published = false;
-        }
         if changed {
             tracing::info!(
                 merchant = e.id,
                 minutes,
                 discount,
                 ?price,
-                expired = self.expired(now),
                 "merchant offer updated"
             );
         }
     }
 }
 
-pub(super) fn configure(e: &mut Entity, content: &Content) -> Result<Offer> {
-    let item = content.get(u16::try_from(value(e, 34)?)?)?;
+pub(super) fn stock<'a>(content: &'a Content, stats: &[(u8, i32)]) -> Result<&'a Object> {
+    let stat = |id| {
+        stats
+            .iter()
+            .find(|(key, _)| *key == id)
+            .map(|(_, value)| *value)
+            .with_context(|| format!("merchant missing stat {id}"))
+    };
+    let item = content.get(u16::try_from(stat(34)?)?)?;
     ensure!(
         matches!(item.class.as_str(), "Equipment" | "Dye"),
         "merchant stock is not an item"
     );
-    ensure!(value(e, 42)? >= 0, "invalid merchant stock count");
+    content
+        .game
+        .as_ref()
+        .context("merchant requires retained XML GameData")?
+        .admission(
+            item.kind,
+            AdmissionRole::Native(NativeService::Inventory),
+            "actual map merchant stock",
+        )?;
+    ensure!(stat(42)? >= 0, "invalid merchant stock count");
+    ensure!(stat(43)? >= -1, "invalid merchant remaining minutes");
+    Ok(item)
+}
+pub(super) fn configure(e: &mut Entity, content: &Content) -> Result<Offer> {
+    let item = stock(content, &e.extra_stats)?;
     if let Some((price, currency)) = price(item) {
         e.extra_stats
             .extend([(36, price), (40, i32::from(currency))]);
@@ -128,7 +158,7 @@ pub(super) fn configure(e: &mut Entity, content: &Content) -> Result<Offer> {
             0
         },
     );
-    // Preserved discounts/ranks: https://wikiwiki.jp/rmd/アイテム売り場; snapshot expiry is resumed, not an invented restock schedule.
+    // Preserved discounts/ranks: https://wikiwiki.jp/rmd/アイテム売り場; expired offers cycle the recovered snapshot offer, no invented rotation (#1659).
     let (discount, window) = if item.class == "Dye" {
         (25, 360_000)
     } else if matches!(item.kind, 0x1513 | 0x151b | 0x151e)
@@ -143,6 +173,8 @@ pub(super) fn configure(e: &mut Entity, content: &Content) -> Result<Offer> {
             -1 | i32::MAX => None,
             minutes => Some((minutes as u64 + 1) * 60_000),
         },
+        count: value(e, 42)?,
+        minutes,
         new: minutes == i32::MAX,
         price: price(item).map(|(price, _)| price),
         discount,
@@ -161,7 +193,7 @@ pub(crate) fn reply(success: bool, message: &str) -> Packet {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize)]
 pub(crate) struct VaultPurchase {
     pub seller: i32,
     pub opened: i32,
@@ -170,20 +202,33 @@ pub(crate) struct VaultPurchase {
 
 impl World {
     pub(super) fn merchant_step(&mut self) {
-        for (id, offer) in &self.merchants {
+        for (id, offer) in &mut self.merchants {
             let e = self.entities.get_mut(id).expect("indexed merchant missing");
+            if offer.expired(self.now) && !e.reserved {
+                offer.deadline = Some(self.now + (offer.minutes as u64 + 1) * 60_000);
+                put(e, 42, offer.count);
+                tracing::info!(
+                    merchant = id,
+                    item = value(e, 34).expect("configured merchant stock"),
+                    count = offer.count,
+                    minutes = offer.minutes,
+                    "merchant offer restocked from recovered snapshot"
+                );
+            }
             offer.update(e, self.now);
         }
     }
 
     pub fn buy(&mut self, id: i32, merchant: i32) -> Result<InventoryPlan> {
+        self.xml_check_catalog()?;
         let p = self.players.get(&id).context("purchase owner missing")?;
         ensure!(
             p.persistence_failure.is_none(),
             "Cannot buy while busy, paused or dead."
         );
+        // Purchases advance the same revision an in-flight progress write expects.
         ensure!(
-            p.active() && !p.pending && !p.paused && p.character.hp > 0,
+            p.active() && !p.save_in_flight() && !p.paused && p.character.hp > 0,
             controller("Cannot buy while busy, paused or dead.")
         );
         if self.closed_vaults.contains_key(&merchant) {
@@ -193,6 +238,11 @@ impl World {
             .entities
             .get(&merchant)
             .ok_or_else(|| controller("Merchant no longer exists."))?;
+        self.xml_game().admission(
+            e.kind,
+            AdmissionRole::Native(NativeService::Merchant),
+            "actual merchant purchase",
+        )?;
         ensure!(
             self.content.get(e.kind)?.class == "Merchant",
             controller("This object is not a merchant.")
@@ -221,6 +271,11 @@ impl World {
             controller("Insufficient star rank.")
         );
         let item = u16::try_from(value(e, 34)?)?;
+        self.xml_game().admission(
+            item,
+            AdmissionRole::Native(NativeService::Inventory),
+            "actual merchant purchase stock",
+        )?;
         let price = value(e, 36).context("This item has no configured shop price.")?;
         let currency = u8::try_from(value(e, 40)?)?;
         ensure!(
@@ -232,8 +287,8 @@ impl World {
             .ok_or_else(|| controller("Not enough inventory space."))?;
         let mut items = p.character.items.clone();
         items[slot] = i32::from(item);
+        let mut plan = self.plan(id, items, None)?;
         self.cancel_trade(id, "Trade cancelled by purchase.");
-        let mut plan = self.plan(id, items, None);
         plan.purchase = Some((
             merchant,
             Purchase {
@@ -244,7 +299,7 @@ impl World {
             },
         ));
         self.players.get_mut(&id).unwrap().pending = true;
-        self.entities.get_mut(&merchant).unwrap().reserved = true;
+        self.set_entity_reserved(merchant, true).unwrap();
         Ok(plan)
     }
 
@@ -255,12 +310,17 @@ impl World {
             .entities
             .get(&seller)
             .context("Closed chest no longer exists.")?;
+        self.xml_game().admission(
+            e.kind,
+            AdmissionRole::Native(NativeService::Container),
+            "actual private vault sale",
+        )?;
         let chest = *self
             .closed_vaults
             .get(&seller)
             .context("Unknown closed chest identity.")?;
         ensure!(
-            self.name == "Vault"
+            self.template_id() == Some("vault")
                 && self.owner == Some(account)
                 && e.kind == 0x505
                 && e.accessible(account),
@@ -286,21 +346,26 @@ impl World {
         );
         let pos = e.pos;
         let items = p.character.items.clone();
+        let mut plan = self.plan(id, items, None)?;
         // Allocate the actual owned object before spending; publication must not depend on a later spawn.
-        let opened = self.spawn_entity(0x504, pos, vec![-1; 8])?;
-        let e = self.entities.get_mut(&opened).unwrap();
+        let opened = self.insert_native_entity(
+            0x504,
+            NativeService::Container,
+            pos,
+            vec![-1; 8],
+            "validated private vault purchase reservation",
+        )?;
+        let e = self.set_entity_reserved(opened, true).unwrap();
         e.published = false;
-        e.reserved = true;
         e.extra_stats.push((54, account));
         self.cancel_trade(id, "Trade cancelled by Vault purchase.");
-        let mut plan = self.plan(id, items, None);
         plan.vault_purchase = Some(VaultPurchase {
             seller,
             opened,
             chest,
         });
         self.players.get_mut(&id).unwrap().pending = true;
-        self.entities.get_mut(&seller).unwrap().reserved = true;
+        self.set_entity_reserved(seller, true).unwrap();
         Ok(plan)
     }
 
@@ -338,8 +403,10 @@ impl World {
             .entities
             .get(&purchase.opened)
             .context("Reserved owned chest disappeared")?;
+        // Progress at the same revision cannot authorize publishing a purchase receipt.
         ensure!(
             p.pending
+                && !p.progress_started
                 && p.persistence_failure.is_none()
                 && p.character.id == plan.character
                 && p.character.account == plan.account
@@ -371,12 +438,12 @@ impl World {
                     && !self.vaults.values().any(|v| v.chest == vault.chest),
                 "invalid committed Vault purchase receipt"
             );
-            self.entities.get_mut(&purchase.seller).unwrap().reserved = false;
+            self.set_entity_reserved(purchase.seller, false).unwrap();
             self.remove_entity(purchase.seller);
             self.closed_vaults.remove(&purchase.seller);
-            let opened = self.entities.get_mut(&purchase.opened).unwrap();
-            opened.reserved = false;
-            opened.published = true;
+            self.set_entity_reserved(purchase.opened, false)
+                .unwrap()
+                .published = true;
             self.vaults.insert(purchase.opened, vault);
             let p = self.players.get_mut(&plan.player).unwrap();
             p.character.revision = revision;
@@ -394,9 +461,9 @@ impl World {
                 "paid Vault chest published"
             );
         } else {
-            self.entities.get_mut(&purchase.opened).unwrap().reserved = false;
+            self.set_entity_reserved(purchase.opened, false).unwrap();
             self.remove_entity(purchase.opened);
-            self.entities.get_mut(&purchase.seller).unwrap().reserved = false;
+            self.set_entity_reserved(purchase.seller, false).unwrap();
             let p = self.players.get_mut(&plan.player).unwrap();
             p.pending = false;
             let packet = reply(false, "Not enough gold.");
@@ -419,8 +486,10 @@ impl World {
             .players
             .get(&plan.player)
             .context("purchase owner disappeared")?;
+        // Progress at the same revision cannot authorize publishing a purchase receipt.
         ensure!(
             p.pending
+                && !p.progress_started
                 && p.character.revision == plan.revision
                 && p.character.account == plan.account
                 && p.character.id == plan.character,
@@ -440,7 +509,7 @@ impl World {
         );
         let committed = self.committed(plan.player, result)?;
         let Some((revision, balance)) = committed else {
-            self.entities.get_mut(&merchant).unwrap().reserved = false;
+            self.set_entity_reserved(merchant, false).unwrap();
             let p = self.players.get_mut(&plan.player).unwrap();
             p.pending = false;
             let message = if purchase.currency == 0 {
@@ -465,8 +534,7 @@ impl World {
             1 => p.presentation.fame = balance,
             _ => unreachable!(),
         }
-        let e = self.entities.get_mut(&merchant).unwrap();
-        e.reserved = false;
+        let e = self.set_entity_reserved(merchant, false).unwrap();
         let (_, stock) = e.extra_stats.iter_mut().find(|(id, _)| *id == 42).unwrap();
         *stock -= 1;
         tracing::info!(

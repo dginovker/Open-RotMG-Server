@@ -368,8 +368,8 @@ async fn every_selected_ring_pays_only_its_equipped_fame_once() {
 
 #[test]
 fn leather_armor_selected_bonuses_caps_eligibility_and_fame() {
-    let content = Content::load(Path::new("data")).unwrap();
-    let collectible = crate::loot::collectibles(&content);
+    let content = crate::world::test_content();
+    let collectible = crate::loot::catalogue::collectibles(content.game.as_ref().unwrap());
     let roster = [
         (0xa78, 5, 0, 0, 0, 0),
         (0xa0d, 6, 0, 0, 0, 0),
@@ -454,7 +454,7 @@ async fn all_death_fame_phase2_schema17_roundtrip_corruption() {
     let mut future = serde_json::to_value(&ch).unwrap();
     future["schema"] = serde_json::json!(2);
     assert!(serde_json::from_value::<Character>(future).is_err());
-    for field in ["version", "projectile_hits"] {
+    for field in ["version", "god_kills"] {
         let mut bad = serde_json::to_value(&ch).unwrap();
         bad["lifetime"][field] = serde_json::json!(99);
         assert!(serde_json::from_value::<Character>(bad.clone()).is_err());
@@ -475,7 +475,7 @@ async fn all_death_fame_phase2_schema17_roundtrip_corruption() {
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
             .unwrap(),
-        23
+        25
     );
     let original: String = db
         .query_row(
@@ -650,7 +650,7 @@ async fn all_death_fame_phase5_atomic_claims_receipt() {
     assert!(store.death(overflow, "overflow".into()).await.is_err());
     assert_eq!(phase5_state(&db), initial);
     let mut invalid = ch.clone();
-    invalid.lifetime.projectile_hits = 1;
+    invalid.lifetime.god_kills = invalid.lifetime.kills + 1;
     assert!(
         store
             .death(invalid, "invalid collision history".into())

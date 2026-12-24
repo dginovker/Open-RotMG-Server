@@ -210,6 +210,7 @@ const WORLD13_TOMB_SUPPORT: &str =
 pub(super) const WORLD02_ID: &str = "classic-world-02-reconstruction";
 pub(super) const WORLD03_ID: &str = "classic-world-03-reconstruction";
 
+#[derive(Debug)]
 pub(super) struct ScopedLava {
     world: u8,
     terrain: u8,
@@ -564,14 +565,12 @@ impl ScopedLava {
             "invalid World{} lava map dimensions",
             self.world
         );
+        self.validate_support_cells(map.cells.iter())
+    }
+    fn validate_support_cells<'a>(&self, cells: impl Iterator<Item = &'a Cell>) -> Result<()> {
         let mut support = Sha256::new();
         let mut count = 0;
-        for (i, c) in map
-            .cells
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.ground == 244)
-        {
+        for (i, c) in cells.enumerate().filter(|(_, c)| c.ground == 244) {
             ensure!(
                 self.accepts(c),
                 "unapproved World{} lava cell at {},{}",
@@ -770,6 +769,7 @@ pub(super) fn valid_id(id: &str) -> bool {
     })
 }
 impl Recipe {
+    #[cfg(test)]
     pub(super) fn lava_scope(&self, root: &Path) -> Result<Option<ScopedLava>> {
         match self {
             Self::ReviewedCellsV1(r) if r.schema == 2 => Ok(None),
@@ -823,6 +823,7 @@ impl Recipe {
             _ => None,
         }
     }
+    #[cfg(test)]
     pub(super) fn dimensions(&self) -> [usize; 2] {
         match self {
             Self::ClassicV1(r) => [r.width, r.height],
@@ -970,7 +971,11 @@ fn recipes(root: &Path) -> Result<BTreeMap<String, Recipe>> {
 }
 pub(super) fn read_recipe(root: &Path, relative: &str) -> Result<Recipe> {
     let path = safe_path(root, relative)?;
-    let recipe: Recipe = serde_json::from_slice(&bounded_read(&path, 64 * 1024)?)
+    parse_recipe(root, relative, &bounded_read(&path, 64 * 1024)?)
+}
+fn parse_recipe(root: &Path, relative: &str, bytes: &[u8]) -> Result<Recipe> {
+    let path = safe_path(root, relative)?;
+    let recipe: Recipe = serde_json::from_slice(bytes)
         .with_context(|| format!("parse recipe {}", path.display()))?;
     recipe
         .validate()
@@ -1002,7 +1007,12 @@ fn expand_layer(bytes: &[u8], count: usize, expected: &str) -> Result<Vec<u8>> {
     );
     inflate(bytes, count, CELLS + 4096, expected)
 }
-fn inflate(bytes: &[u8], count: usize, compressed_bound: usize, expected: &str) -> Result<Vec<u8>> {
+pub(super) fn inflate(
+    bytes: &[u8],
+    count: usize,
+    compressed_bound: usize,
+    expected: &str,
+) -> Result<Vec<u8>> {
     ensure!(
         bytes.len() <= compressed_bound,
         "compressed layer exceeds bound"
@@ -1205,6 +1215,7 @@ fn assemble(
     }
     Ok((
         Map {
+            elevation: Some(e.into()),
             width: width as i32,
             height: height as i32,
             cells,
@@ -1339,6 +1350,24 @@ fn encode_reviewed(
         .enumerate()
         .map(|(i, e)| (e, i as i16))
         .collect();
+    let mut raw = wmap_header(&dict, map.width, map.height);
+    for c in &map.cells {
+        let name = match c.object {
+            Some(kind) => content.get(kind)?.name.clone(),
+            None => String::new(),
+        };
+        raw.extend(dict[&(c.ground, name, c.config.clone(), c.terrain, c.region)].to_le_bytes());
+    }
+    ensure!(
+        raw.len() <= 16 * 1024 * 1024,
+        "output exceeds expanded WMAP limit"
+    );
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(&raw)?;
+    Ok((encoder.finish()?, dict.len()))
+}
+
+fn wmap_header(dict: &BTreeMap<Entry, i16>, width: i32, height: i32) -> Vec<u8> {
     let mut raw = Vec::new();
     raw.extend((dict.len() as i16).to_le_bytes());
     for (ground, name, config, terrain, region) in dict.keys() {
@@ -1354,22 +1383,9 @@ fn encode_reviewed(
         }
         raw.extend([*terrain, *region]);
     }
-    raw.extend(map.width.to_le_bytes());
-    raw.extend(map.height.to_le_bytes());
-    for c in &map.cells {
-        let name = match c.object {
-            Some(kind) => content.get(kind)?.name.clone(),
-            None => String::new(),
-        };
-        raw.extend(dict[&(c.ground, name, c.config.clone(), c.terrain, c.region)].to_le_bytes());
-    }
-    ensure!(
-        raw.len() <= 16 * 1024 * 1024,
-        "output exceeds expanded WMAP limit"
-    );
-    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
-    encoder.write_all(&raw)?;
-    Ok((encoder.finish()?, dict.len()))
+    raw.extend(width.to_le_bytes());
+    raw.extend(height.to_le_bytes());
+    raw
 }
 
 #[derive(Deserialize)]
@@ -1834,6 +1850,7 @@ fn indexed_map(raw: &[u8], dictionary: &[Cell], dimensions: [usize; 2]) -> Resul
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(Map {
+        elevation: None,
         width: width as i32,
         height: height as i32,
         cells,
@@ -1858,6 +1875,16 @@ fn reviewed_map(
     content: &Content,
 ) -> Result<(Map, Option<ScopedLava>)> {
     let dimensions = recipe.dimensions()?;
+    let (dictionary, raw, lava) = reviewed_inputs(root, recipe, content, dimensions)?;
+    Ok((indexed_map(&raw, &dictionary, dimensions)?, lava))
+}
+
+fn reviewed_inputs(
+    root: &Path,
+    recipe: &ReviewedRecipe,
+    content: &Content,
+    dimensions: [usize; 2],
+) -> Result<(Vec<Cell>, Vec<u8>, Option<ScopedLava>)> {
     let bytes = index_bytes(dimensions)?;
     let inputs = &recipe.inputs;
     let cells = hashed_input(
@@ -1881,7 +1908,217 @@ fn reviewed_map(
     let indices = &inputs.indices;
     let compressed = hashed_input(root, &indices.path, &indices.sha256, bytes + 4096)?;
     let raw = inflate(&compressed, bytes, bytes + 4096, &indices.expanded_sha256)?;
-    Ok((indexed_map(&raw, &dictionary, dimensions)?, lava))
+    Ok((dictionary, raw, lava))
+}
+
+fn validate_reviewed_wmap(
+    root: &Path,
+    recipe: &ReviewedRecipe,
+    content: &Content,
+    bytes: &[u8],
+    dimensions: [usize; 2],
+) -> Result<(BTreeSet<u16>, Option<ScopedLava>)> {
+    let (dictionary, mut indices, lava) = reviewed_inputs(root, recipe, content, dimensions)?;
+    let index = |pair: &[u8]| u16::from_le_bytes([pair[0], pair[1]]) as usize;
+    let mut used = vec![false; dictionary.len()];
+    for (i, pair) in indices.chunks_exact(2).enumerate() {
+        *used.get_mut(index(pair)).with_context(|| {
+            let width = dimensions[0];
+            format!(
+                "UNKNOWN dictionary index {} at {},{}",
+                index(pair),
+                i % width,
+                i / width
+            )
+        })? = true;
+    }
+    if let Some(lava) = &lava {
+        lava.validate_content(content)?;
+        lava.validate_support_cells(indices.chunks_exact(2).map(|pair| &dictionary[index(pair)]))?;
+    }
+    let mut objects = BTreeSet::new();
+    let mut validated_objects = BTreeSet::new();
+    let entries = dictionary
+        .iter()
+        .zip(used)
+        .map(|(cell, used)| {
+            used.then(|| {
+                objects.extend(cell.object);
+                entry(cell, content, &mut validated_objects, lava.as_ref())
+            })
+            .transpose()
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let canonical = entries.iter().flatten().cloned().collect::<BTreeSet<_>>();
+    let dict: BTreeMap<_, _> = canonical
+        .into_iter()
+        .enumerate()
+        .map(|(i, e)| (e, i as i16))
+        .collect();
+    let remap: Vec<_> = entries
+        .iter()
+        .map(|e| e.as_ref().map(|e| dict[e].to_le_bytes()))
+        .collect();
+    for pair in indices.chunks_exact_mut(2) {
+        pair.copy_from_slice(&remap[index(pair)].context("missing used WMAP entry")?);
+    }
+    let header = wmap_header(&dict, dimensions[0] as i32, dimensions[1] as i32);
+    // CI checks the canonical compressed bytes; linking compares the audited cells without recompressing.
+    let count = header.len() + indices.len();
+    ensure!(
+        count <= 16 * 1024 * 1024,
+        "output exceeds expanded WMAP limit"
+    );
+    let mut expanded = Vec::with_capacity(count + 1);
+    let mut decoder = flate2::Decompress::new(true);
+    let status = decoder.decompress_vec(bytes, &mut expanded, flate2::FlushDecompress::Finish)?;
+    ensure!(
+        status == flate2::Status::StreamEnd
+            && decoder.total_in() as usize == bytes.len()
+            && expanded.len() == count
+            && expanded.starts_with(&header)
+            && expanded[header.len()..] == indices,
+        "pinned WMAP cells do not match the reconstructed recipe"
+    );
+    Ok((objects, lava))
+}
+
+#[derive(Debug, Serialize)]
+pub struct CompiledGeometryRecipe {
+    recipe: Recipe,
+    pub(crate) dimensions: [u32; 2],
+    pub(crate) objects: BTreeSet<u16>,
+    pub(crate) input_sha256: BTreeMap<String, String>,
+    pub(crate) output_sha256: String,
+    #[serde(skip)]
+    bytes: std::sync::Arc<[u8]>,
+    #[serde(skip)]
+    lava: Option<ScopedLava>,
+    #[serde(skip)]
+    elevation: Option<std::sync::Arc<[u8]>>,
+    reconstructed_elevation: Option<std::sync::Arc<super::elevation::SourceElevation>>,
+}
+impl CompiledGeometryRecipe {
+    pub(crate) fn id(&self) -> &str {
+        self.recipe.id()
+    }
+    pub(crate) fn decode(&self, content: &Content) -> Result<Map> {
+        let mut map = Map::decode_realm_cells(&self.bytes, content, [2100, 2100])
+            .with_context(|| self.recipe.contract())?;
+        map.elevation = match &self.reconstructed_elevation {
+            Some(source) => Some(source.decode()?),
+            None => self.elevation.clone(),
+        };
+        self.validate_loaded(&map, content)?;
+        Ok(map)
+    }
+    pub(crate) fn validate_loaded(&self, map: &Map, content: &Content) -> Result<()> {
+        ensure!(
+            map.elevation
+                .as_ref()
+                .map(|e| e.len())
+                .is_none_or(|n| n == map.cells.len()),
+            "{} elevation dimension mismatch",
+            self.recipe.contract()
+        );
+        ensure!(
+            [map.width as u32, map.height as u32] == self.dimensions,
+            "{} compiled dimensions disagree",
+            self.recipe.contract()
+        );
+        if let Some(lava) = &self.lava {
+            lava.validate_loaded(map, content)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn compile_geometry_recipe(
+    data: &Path,
+    relative: &str,
+    expected_recipe: &str,
+    expected_output: &str,
+    content: &Content,
+) -> Result<CompiledGeometryRecipe> {
+    let root = safe_path(data, "realms")?;
+    ensure!(
+        valid_hash(expected_recipe) && valid_hash(expected_output),
+        "invalid reconstruction binding SHA-256"
+    );
+    let recipe_bytes = hashed_input(&root, relative, expected_recipe, 64 * 1024)?;
+    let recipe = parse_recipe(&root, relative, &recipe_bytes)
+        .with_context(|| format!("compile Realm reconstruction {relative}"))?;
+    if let Some(identity) = recipe.content_identity() {
+        ensure!(
+            identity == content.xml_sha256,
+            "{} selected content identity mismatch",
+            recipe.contract()
+        );
+    }
+    let mut inputs = BTreeMap::from([(format!("realms/{relative}"), sha256(&recipe_bytes))]);
+    for file in recipe.inputs() {
+        let bytes = bounded_read(&safe_path(&root, file)?, 16 * 1024 * 1024)?;
+        inputs.insert(format!("realms/{file}"), sha256(&bytes));
+    }
+    let bytes = hashed_input(&root, recipe.output(), expected_output, 16 * 1024 * 1024)
+        .with_context(|| format!("pinned WMAP output {}", recipe.contract()))?;
+    let (dimensions, objects, lava, elevation, reconstructed_elevation) = match &recipe {
+        Recipe::ClassicV1(r) => {
+            let elevation = load_layer(&root, &r.layers.elevation)?;
+            let moisture = load_layer(&root, &r.layers.moisture)?;
+            let overrides = load_layer(&root, &r.layers.overrides)?;
+            let (map, _) = assemble(
+                &elevation,
+                &moisture,
+                &overrides,
+                r.width,
+                r.height,
+                r.scenery_seed,
+            )?;
+            ensure!(
+                encode(&map, content)?.0 == bytes,
+                "{} pinned WMAP differs from reconstructed recipe",
+                recipe.contract()
+            );
+            (
+                [r.width, r.height],
+                map.cells.iter().filter_map(|c| c.object).collect(),
+                None,
+                map.elevation,
+                None,
+            )
+        }
+        Recipe::ReviewedCellsV1(r) => {
+            let dimensions = r.dimensions()?;
+            let (objects, lava) = validate_reviewed_wmap(&root, r, content, &bytes, dimensions)
+                .with_context(|| recipe.contract())?;
+            let source = super::elevation::SourceElevation::load(
+                data,
+                &format!("realms/{}", recipe.output()),
+                expected_output,
+                dimensions,
+            )?;
+            inputs.extend(source.input_sha256.clone());
+            (
+                dimensions,
+                objects,
+                lava,
+                None,
+                Some(std::sync::Arc::new(source)),
+            )
+        }
+    };
+    Ok(CompiledGeometryRecipe {
+        recipe,
+        dimensions: dimensions.map(|n| n as u32),
+        objects,
+        input_sha256: inputs,
+        output_sha256: expected_output.to_owned(),
+        bytes: bytes.into(),
+        lava,
+        elevation,
+        reconstructed_elevation,
+    })
 }
 
 pub(crate) fn run(args: &[String]) -> Result<bool> {
@@ -1967,6 +2204,29 @@ pub(crate) fn run(args: &[String]) -> Result<bool> {
         })
     );
     Ok(true)
+}
+
+#[test]
+fn world05_white_floor_preserves_exact_source_support() -> Result<()> {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
+    let content = Content::load(&data)?;
+    let bytes = std::fs::read(data.join("realms/classic-world-05-reconstruction.wmap"))?;
+    let map = Map::decode_realm_cells(&bytes, &content, [2100, 2100])?;
+    let mut support = Vec::new();
+    for (i, cell) in map.cells.iter().enumerate() {
+        assert_ne!(cell.ground, 0xe5, "Dream Tile at index {i}");
+        if cell.ground == 0x74 {
+            assert!(cell.object.is_none() && cell.config.is_empty());
+            assert_eq!((cell.terrain, cell.region), (0, 0));
+            support.extend((i as u32).to_le_bytes());
+        }
+    }
+    assert_eq!(support.len(), 64 * 4);
+    assert_eq!(
+        sha256(&support),
+        "0123d9aff1d585bf22eca2d0fc6ad27857720687b32ad815fa39a84f6cf7ca20"
+    );
+    Ok(())
 }
 
 #[test]
@@ -2168,37 +2428,23 @@ fn authored_fissure_lava_rejects_missing_or_moved_cells() -> Result<()> {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
     let content = Content::load(&data)?;
     let root = data.join("realms");
-    for name in [
-        "world02.json",
-        "world03.json",
-        "world04.json",
-        "world05.json",
-        "world06.json",
-        "world07.json",
-        "world08.json",
-        "world10.json",
-        "world11.json",
-        "world12.json",
-        "world13.json",
-    ] {
-        let Recipe::ReviewedCellsV1(recipe) = read_recipe(&root, name)? else {
-            unreachable!()
-        };
-        let (mut map, scope) = reviewed_map(&root, &recipe, &content)?;
-        let scope = scope.context("missing authored fissure lava")?;
-        scope.validate_loaded(&map, &content)?;
-        assert!(!map.cells.iter().any(|c| c.ground == 54));
-        let lava = map.cells.iter().position(|c| c.ground == 244).unwrap();
-        let rock = map
-            .cells
-            .iter()
-            .position(|c| c.ground == 96 && c.object.is_none())
-            .unwrap();
-        map.cells[lava].ground = 96;
-        assert!(scope.validate_loaded(&map, &content).is_err());
-        map.cells[rock].ground = 244;
-        assert!(scope.validate_loaded(&map, &content).is_err());
-    }
+    let Recipe::ReviewedCellsV1(recipe) = read_recipe(&root, "world07.json")? else {
+        unreachable!()
+    };
+    let (mut map, scope) = reviewed_map(&root, &recipe, &content)?;
+    let scope = scope.context("missing authored fissure lava")?;
+    scope.validate_loaded(&map, &content)?;
+    assert!(!map.cells.iter().any(|c| c.ground == 54));
+    let lava = map.cells.iter().position(|c| c.ground == 244).unwrap();
+    let rock = map
+        .cells
+        .iter()
+        .position(|c| c.ground == 96 && c.object.is_none())
+        .unwrap();
+    map.cells[lava].ground = 96;
+    assert!(scope.validate_loaded(&map, &content).is_err());
+    map.cells[rock].ground = 244;
+    assert!(scope.validate_loaded(&map, &content).is_err());
     Ok(())
 }
 

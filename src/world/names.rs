@@ -28,7 +28,8 @@ impl World {
         if trading {
             return Ok(Err("Finish your trade before choosing a name."));
         }
-        if !p.active() || p.pending || p.character.hp <= 0 {
+        // Name preparation can stop a persona before it acquires the claimant's write reservation.
+        if !p.active() || p.save_in_flight() || p.character.hp <= 0 {
             return Ok(Err("Cannot choose a name while busy or dead."));
         }
         Ok(Ok(()))
@@ -67,8 +68,10 @@ impl World {
                 .players
                 .get_mut(&plan.player)
                 .context("name choice owner disappeared")?;
+            // A progress save at the same revision does not own the name reservation.
             ensure!(
                 p.pending
+                    && !p.progress_started
                     && p.persistence_failure.is_none()
                     && p.character.account == plan.account
                     && p.character.id == plan.character

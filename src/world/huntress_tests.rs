@@ -2,8 +2,9 @@ use super::*;
 use crate::condition::{PARALYZED, SLOWED, bit};
 
 fn fixture(kind: u16) -> (World, i32, Pos) {
-    let content = Arc::new(Content::load(std::path::Path::new("data")).unwrap());
+    let content = Arc::new(crate::world::test_content());
     let map = Map {
+        elevation: None,
         width: 32,
         height: 32,
         cells: vec![
@@ -18,9 +19,10 @@ fn fixture(kind: u16) -> (World, i32, Pos) {
         ],
         spawns: vec![(8.5, 8.5)],
     };
-    let mut world = World::new(content, Arc::new(map)).unwrap();
+    let mut world = World::in_domain(content, Arc::new(map), WorldDomain::NonRealm).unwrap();
     world.clock.set_paused(true);
     let mut ch = Character::fresh(world.content.get(0x322).unwrap()).unwrap();
+    ch.name = "Huntress".into();
     ch.account = 1;
     ch.id = 1;
     ch.base[1] = 252;
@@ -85,11 +87,11 @@ fn huntress_tiers_arm_then_blast_multiple_enemies_once() {
         );
         assert_eq!(w.players[&owner].character.mp, 252);
         w.now = 1499;
-        w.ability_step();
+        w.ability_step().unwrap();
         assert_eq!(w.entities[&inner].hp, 7500);
         assert_eq!(w.ability_state.thrown.len(), 1);
         w.now = 1500;
-        w.ability_step();
+        w.ability_step().unwrap();
         for target in [inner, outer] {
             assert_eq!(w.entities[&target].hp, 7500 - (damage - 19));
             assert_eq!(
@@ -102,7 +104,7 @@ fn huntress_tiers_arm_then_blast_multiple_enemies_once() {
         }
         assert_eq!(w.entities[&far].hp, 7500);
         assert!(w.ability_state.thrown.is_empty() && w.ability_state.objects.is_empty());
-        w.ability_step();
+        w.ability_step().unwrap();
         assert_eq!(w.entities[&inner].hp, 7500 - (damage - 19));
     }
 }
@@ -114,14 +116,27 @@ fn huntress_outer_ring_does_not_trigger_but_ten_second_expiry_explodes() {
     cast(&mut w, owner, pos).unwrap();
     for now in [1500, 11499] {
         w.now = now;
-        w.ability_step();
+        w.ability_step().unwrap();
         assert_eq!(w.entities[&target].hp, 7500);
         assert_eq!(w.ability_state.objects.len(), 1);
     }
     w.now = 11500;
-    w.ability_step();
+    w.ability_step().unwrap();
     assert_eq!(w.entities[&target].hp, 7469);
     assert!(w.ability_state.objects.is_empty());
+}
+
+#[test]
+fn huntress_trap_lands_on_trees_and_walls() {
+    let (mut w, owner, pos) = fixture(0xab1);
+    let target = enemy(&mut w, pos, 3.9);
+    w.spawn_entity(0x120, pos, vec![]).unwrap();
+    cast(&mut w, owner, pos).unwrap();
+    for now in [1500, 11500] {
+        w.now = now;
+        w.ability_step().unwrap();
+    }
+    assert_eq!(w.entities[&target].hp, 7469);
 }
 
 #[test]
@@ -135,7 +150,6 @@ fn huntress_rejections_and_owner_departure_leave_no_delayed_damage() {
         "quarantined",
         "wrong class",
         "range",
-        "blocked",
     ] {
         let (mut w, owner, mut pos) = fixture(0xab1);
         let p = w.players.get_mut(&owner).unwrap();
@@ -150,7 +164,6 @@ fn huntress_rejections_and_owner_departure_leave_no_delayed_damage() {
             "quarantined" => p.persistence_failure = Some("injected failure".into()),
             "wrong class" => p.character.class = 0x30e,
             "range" => pos.x = 31.,
-            "blocked" => Arc::make_mut(&mut w.map).cells[10 * 32 + 10].ground = 255,
             _ => unreachable!(),
         }
         let mana = w.players[&owner].character.mp;
@@ -164,14 +177,14 @@ fn huntress_rejections_and_owner_departure_leave_no_delayed_damage() {
         cast(&mut w, owner, pos).unwrap();
         if landed {
             w.now = 1500;
-            w.ability_step();
+            w.ability_step().unwrap();
         }
         let saved = w.leave(owner).unwrap();
         assert_eq!(saved.mp, 212);
         let next = w.enter(saved, None).unwrap();
         assert_ne!(next, owner);
         w.now = 12000;
-        w.ability_step();
+        w.ability_step().unwrap();
         assert_eq!(w.entities[&target].hp, 7500);
         assert!(w.ability_state.thrown.is_empty() && w.ability_state.objects.is_empty());
         assert!(!w.entities.values().any(|e| e.kind == 0x711));
@@ -180,7 +193,7 @@ fn huntress_rejections_and_owner_departure_leave_no_delayed_damage() {
 
 #[tokio::test]
 async fn huntress_requires_both_twenty_records_and_preserves_death() {
-    let content = Content::load(std::path::Path::new("data")).unwrap();
+    let content = crate::world::test_content();
     for (rogue, archer) in [(19, 20), (20, 19), (20, 20)] {
         let store = crate::store::Store::open(std::path::Path::new(":memory:"), &content).unwrap();
         let guid = format!("huntress-{rogue}-{archer}");
@@ -222,4 +235,46 @@ async fn huntress_requires_both_twenty_records_and_preserves_death() {
             assert!(created.is_err());
         }
     }
+}
+
+#[test]
+fn ability_and_potion_feedback_reach_only_observers_in_view() {
+    let (mut w, owner, pos) = fixture(0xab1);
+    let mut inboxes = Vec::new();
+    for (account, x) in [(2, 9.5), (3, 31.5)] {
+        let mut ch = Character::fresh(w.content.get(0x322).unwrap()).unwrap();
+        ch.account = account;
+        ch.id = 1;
+        let peer = w.enter(ch, None).unwrap();
+        let (packets, rx) = tokio::sync::mpsc::channel(16);
+        let (lost, _) = tokio::sync::watch::channel(None);
+        let p = w.players.get_mut(&peer).unwrap();
+        p.tx = Some(Output { packets, lost });
+        p.pos.x = x;
+        p.known.insert(owner);
+        inboxes.push(rx);
+    }
+    cast(&mut w, owner, pos).unwrap();
+    w.consumable_restored(owner, 50, 0xff00ff00);
+    w.consumable_heal_nova(owner, 50, 2.).unwrap();
+    let received: Vec<Vec<u8>> = inboxes
+        .iter_mut()
+        .map(|rx| {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .map(|p| p.id)
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        received,
+        [
+            vec![
+                wire::SHOW_EFFECT,
+                wire::NOTIFICATION,
+                wire::SHOW_EFFECT,
+                wire::SHOW_EFFECT
+            ],
+            vec![]
+        ]
+    );
 }

@@ -7,7 +7,7 @@ fn rejects<T>(result: Result<T>, message: &str) {
 
 #[test]
 fn arachna_realm_exit_preserves_parent_or_explicit_random_route() {
-    let content = Arc::new(Content::load(std::path::Path::new("data")).unwrap());
+    let content = Arc::new(crate::world::test_content());
     let mut d = Directory::test_with_seed(std::path::Path::new("data"), content, 2, 1308).unwrap();
     for origin in [1, -2] {
         let route = d.dungeon_return_from(origin).unwrap();
@@ -23,7 +23,10 @@ fn arachna_realm_exit_preserves_parent_or_explicit_random_route() {
         let (account, character, destination) = d.destination(player, Some(exit)).unwrap();
         assert_eq!((account, character), (before.account, before.id));
         if origin == -2 {
-            assert!(matches!(route, DungeonReturn::Random));
+            assert!(matches!(
+                d.worlds[&dungeon].return_route,
+                Some(DungeonReturn::Random)
+            ));
             assert!(d.endgame.realms[&destination].enabled);
             assert!(d.worlds[&destination].admission_open);
             assert_eq!(d.worlds[&destination].name, "Realm");
@@ -41,11 +44,11 @@ fn arachna_realm_exit_preserves_parent_or_explicit_random_route() {
 
 #[test]
 fn travel_denials_bindings_expiry_and_once_only_admission() {
-    let content = Arc::new(Content::load(std::path::Path::new("data")).unwrap());
+    let content = Arc::new(crate::world::test_content());
     let mut d = Directory::test_with_seed(std::path::Path::new("data"), content, 2, 791).unwrap();
     d.clock.set_paused(true);
     let dungeon = d
-        .instance("snake-pit", None, Some(DungeonReturn::Realm(-3)))
+        .instance("snake-pit", None, Some(d.dungeon_return_from(-3).unwrap()))
         .unwrap();
     let mut ch = Character::fresh(d.content.get(0x310).unwrap()).unwrap();
     ch.account = 1;
@@ -129,15 +132,52 @@ fn travel_denials_bindings_expiry_and_once_only_admission() {
     d.retire_transfer_grants();
     assert!(d.grants.is_empty());
     assert!(d.worlds[&-3].admissions.is_empty());
+    let (stale_time, stale, _) = d.issue(1, 1, -3).unwrap();
+    let authority = &d.grants[&stale].authority.0;
+    authority.store(TRANSFER_RESERVED | TRANSFER_WRITE, Ordering::SeqCst);
+    // An in-flight source save keeps its reserved slot.
+    rejects(d.issue(1, 1, -3), "");
+    assert!(d.grants.contains_key(&stale));
+    // A departed-but-unconsumed grant (client reconnected elsewhere) is just as dead while the character is live.
+    let authority = &d.grants[&stale].authority.0;
+    authority.store(
+        TRANSFER_RESERVED | TRANSFER_WRITE | TRANSFER_DEPARTED,
+        Ordering::SeqCst,
+    );
     let (time, key, _) = d.issue(1, 1, -3).unwrap();
+    assert_eq!((d.grants.len(), d.worlds[&-3].admissions.len()), (1, 1));
     d.worlds
         .get_mut(&dungeon)
         .unwrap()
         .players
         .remove(&id)
         .unwrap();
+    rejects(d.consume(1, -3, stale_time, stale), "");
     let (character, arrival) = d.consume(1, -3, time, key.clone()).unwrap();
     assert_eq!(character, ch.id);
     d.admit_transfer(arrival, 1, 1, -3).unwrap();
     rejects(d.consume(1, -3, time, key), "already used");
+}
+
+#[test]
+fn portal_of_cowardice_returns_to_the_originating_realm() {
+    let content = Arc::new(crate::world::test_content());
+    let mut d = Directory::test_with_seed(std::path::Path::new("data"), content, 2, 791).unwrap();
+    let dungeon = d
+        .instance("spider-den", None, Some(d.dungeon_return_from(-3).unwrap()))
+        .unwrap();
+    let mut ch = Character::fresh(d.content.get(0x310).unwrap()).unwrap();
+    (ch.account, ch.id) = (1, 1);
+    let id = d.worlds.get_mut(&dungeon).unwrap().enter(ch, None).unwrap();
+    let w = &d.worlds[&dungeon];
+    let exit = w.entities.values().find(|e| e.kind == 0x703).unwrap();
+    let (exit, pos) = (exit.id, exit.pos);
+    d.worlds
+        .get_mut(&dungeon)
+        .unwrap()
+        .players
+        .get_mut(&id)
+        .unwrap()
+        .pos = pos;
+    assert_eq!(d.destination(id, Some(exit)).unwrap(), (1, 1, -3));
 }

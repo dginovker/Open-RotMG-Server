@@ -133,7 +133,7 @@ impl Handle {
                     .i32(w.tick as u32 as i32)
                     .f32(cursor.x)
                     .f32(cursor.y)
-                    .u8(u8::from(inputs.fire && !p.pending));
+                    .u8(u8::from(inputs.fire && p.live_actions_unlocked()));
                 if version == 2 {
                     out.f32(p.pos.x).f32(p.pos.y);
                 }
@@ -143,10 +143,10 @@ impl Handle {
                 }];
                 if version == 2 {
                     let draft = &inputs.composition;
-                    let (phase, text) = if p.pending {
-                        (0, "")
-                    } else {
+                    let (phase, text) = if p.live_actions_unlocked() {
                         (draft.phase, draft.text.as_str())
+                    } else {
+                        (0, "")
                     };
                     ensure!(
                         phase <= 2
@@ -418,7 +418,6 @@ fn unwatched_bot_ticks_are_not_encoded_and_the_first_watched_tick_is_complete() 
     let bot = world.players.get_mut(&id).unwrap();
     bot.controller = Controller::Autonomous;
     bot.tx = Some(Output {
-        trace: None,
         packets,
         lost: tokio::sync::watch::channel(None).0,
     });
@@ -433,6 +432,10 @@ fn unwatched_bot_ticks_are_not_encoded_and_the_first_watched_tick_is_complete() 
             },
             vec![],
         )
+        .unwrap();
+    // The XML 0x602 now attacks; a stunned witness keeps the bot's stats stable across the watched ticks.
+    world
+        .apply_condition(near, crate::condition::STUNNED, 600_000)
         .unwrap();
     for _ in 0..6 {
         world.step();

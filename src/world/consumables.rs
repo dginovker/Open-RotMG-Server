@@ -162,10 +162,8 @@ impl World {
         self.players
             .iter()
             .filter(|(other, p)| {
-                p.active()
+                cooperative::ready(p)
                     && !p.paused
-                    && !p.pending
-                    && p.character.hp > 0
                     && match range {
                         Some(range) => p.pos.distance(position) < range,
                         None => **other == id,
@@ -275,10 +273,11 @@ impl World {
             None => (1, 0.),
         };
         let visual = cooperative::effect(kind, target, Pos { x: radius, y: 0. });
+        let origin = self.players[&target].pos;
         for p in self
             .players
             .values()
-            .filter(|p| p.active() && p.character.hp > 0 && !p.pending && p.known.contains(&target))
+            .filter(|p| cooperative::ready(p) && p.sees_effect(target, origin))
         {
             if let Some(body) = &notification {
                 send(p, wire::NOTIFICATION, body.clone());

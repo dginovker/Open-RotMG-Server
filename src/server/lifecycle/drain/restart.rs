@@ -40,8 +40,8 @@ fn apply(a: &App, request: Request) -> Result<Status> {
             "invalid restart owner"
         );
         ensure!(
-            (1..=90).contains(&seconds),
-            "restart countdown must be 1–90 seconds"
+            (1..=180).contains(&seconds),
+            "restart countdown must be 1–180 seconds"
         );
         ensure!(
             state
@@ -131,6 +131,26 @@ pub(crate) async fn request(
         .headers_mut()
         .insert("cache-control", "no-store".parse().unwrap());
     response
+}
+
+pub(crate) async fn hazards(
+    State(a): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if super::super::super::hiscores::authorize(&a, peer, &headers).is_err() {
+        return super::super::super::hiscores::json_error(
+            StatusCode::FORBIDDEN,
+            "lifecycle authorization denied",
+        );
+    }
+    match a.world.directory(|d| Ok(d.restart_hazards())).await {
+        Ok(hazards) => Json(serde_json::json!({ "hazards": hazards })).into_response(),
+        Err(error) => super::super::super::hiscores::json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("{error:#}"),
+        ),
+    }
 }
 
 #[cfg(test)]

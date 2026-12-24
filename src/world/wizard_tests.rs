@@ -2,12 +2,13 @@ use super::*;
 
 #[test]
 fn selected_wizard_novas_preserve_layout_costs_and_rejection_state() {
-    let content = Arc::new(Content::load(std::path::Path::new("data")).unwrap());
+    let content = Arc::new(crate::world::test_content());
     let class = content.get(0x30e).unwrap();
     assert_eq!(class.slots[..4], [17, 11, 14, 9]);
     assert_eq!(content.classes[&0x30e].caps[7], 60);
     assert!(content.unlocked(0x30e, &BTreeMap::new()).unwrap());
     let map = Arc::new(Map {
+        elevation: None,
         width: 32,
         height: 32,
         cells: vec![
@@ -102,4 +103,114 @@ fn selected_wizard_novas_preserve_layout_costs_and_rejection_state() {
             1000 - if multi { damage } else { 0 }
         );
     }
+}
+
+fn cast_destruction_sphere(controller: Controller) -> (World, i32, Pos) {
+    let (mut w, id) = super::movement_tests::fixture(0x18, false);
+    w.now = 1000;
+    let p = w.players.get_mut(&id).unwrap();
+    p.controller = controller;
+    p.character.class = 0x30e;
+    p.character.base = w.content.classes[&0x30e].base;
+    p.character.items[0] = 0xa97;
+    p.character.items[1] = 0xad6;
+    p.character.mp = 100;
+    let center = Pos { x: 12.5, y: 8.5 };
+    let slot = Slot {
+        object: id,
+        slot: 1,
+        kind: 0xad6,
+    };
+    let item = w.content.get(0xad6).unwrap().clone();
+    w.activate_ability(id, slot, &item, center).unwrap();
+    (w, id, center)
+}
+
+#[test]
+fn native_destruction_sphere_hits_land_only_from_enemy_hit_reports() {
+    let (mut w, id, _) = cast_destruction_sphere(Controller::Human);
+    assert!(
+        w.bullets.is_empty(),
+        "native volley entered server collision"
+    );
+    let damage = |w: &World, bullet: u8| {
+        w.client_bullets
+            .iter()
+            .find(|b| b.owner == id && b.id == bullet)
+            .unwrap()
+            .damage
+    };
+    let (east, east_damage, kill) = (128, damage(&w, 128), 129);
+    // `moved` is off every server path; `bystander` sits on bullet 133's southward path.
+    let [moved, bystander, sprite] = [(0x206, 13.5, 7.0), (0x206, 12.5, 10.5), (0x653, 14.5, 9.5)]
+        .map(|(kind, x, y)| w.spawn_entity(kind, Pos { x, y }, vec![]).unwrap());
+    for target in [moved, bystander] {
+        w.entities.get_mut(&target).unwrap().hp = 2000;
+    }
+    w.updates(id, false).unwrap();
+    w.native_enemy_hit(id, 1100, east, moved, false).unwrap();
+    assert_eq!(w.entities[&moved].hp, 2000 - east_damage);
+    w.native_enemy_hit(id, 1100, east, bystander, false)
+        .unwrap();
+    w.native_enemy_hit(id, 1100, east, moved, false).unwrap();
+    assert_eq!(
+        w.entities[&moved].hp,
+        2000 - east_damage,
+        "one bullet hit twice"
+    );
+    w.native_enemy_hit(id, 1150, kill, sprite, true).unwrap();
+    let ledger = &w
+        .pending_terminal_events()
+        .into_iter()
+        .find_map(|e| e.terminal_payload().ok().cloned())
+        .expect("reported lethal volley hit did not defeat the sprite")
+        .ledger;
+    let character = w.players[&id].character.id;
+    assert!(
+        ledger
+            .iter()
+            .any(|c| c.character == character && c.effective_damage == 50),
+        "{ledger:?}"
+    );
+    for _ in 0..25 {
+        w.step();
+    }
+    crate::world::xml::tests::drain_events(&mut w).unwrap();
+    assert!(!w.entities.contains_key(&sprite), "killed sprite restored");
+    assert!(w.players[&id].predicted_deaths.is_empty());
+    assert_eq!(
+        w.entities[&bystander].hp, 2000,
+        "unreported volley hit landed"
+    );
+    assert_eq!(w.players[&id].character.lifetime.projectile_hits, 2);
+    w.now += native_hits::REPORT_GRACE_MS;
+    w.step();
+    assert!(
+        w.client_bullets.is_empty(),
+        "volley outlived its report window"
+    );
+}
+
+#[test]
+fn autonomous_destruction_sphere_hits_through_server_collision() {
+    let (mut w, _, center) = cast_destruction_sphere(Controller::Autonomous);
+    assert!(w.client_bullets.is_empty());
+    let target = w
+        .spawn_entity(
+            0x206,
+            Pos {
+                x: center.x + 2.,
+                y: center.y,
+            },
+            vec![],
+        )
+        .unwrap();
+    w.entities.get_mut(&target).unwrap().hp = 2000;
+    // Neighboring nova angles also clip the target's box; measure the eastward bullet alone.
+    w.bullets.retain(|b| b.id == 128);
+    let damage = w.bullets[0].damage;
+    for _ in 0..4 {
+        w.step();
+    }
+    assert_eq!(w.entities[&target].hp, 2000 - damage);
 }
