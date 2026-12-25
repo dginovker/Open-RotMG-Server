@@ -1363,11 +1363,12 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
         };
         Ok(account.characters.swap_remove(index))
     }
-    /// Adds a persona's level-20 alt, only while the account has no living level 20 and a free slot.
+    /// Adds a persona's level-20 alt while the account has a free slot and, unless `beside` others, no living level 20.
     pub(crate) async fn persona_alt(
         &self,
         account: i32,
         mut alt: Character,
+        beside: bool,
     ) -> Result<Option<i32>> {
         ensure!(
             alt.alive && alt.level == 20,
@@ -1381,7 +1382,7 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
                 .map(|raw| decode_character(&raw?, [0; 8]))
                 .collect::<Result<Vec<_>>>()?;
             if living.len() as i32 >= character_slots::read(&tx, account)?
-                || living.iter().any(|ch| ch.level == 20)
+                || !beside && living.iter().any(|ch| ch.level == 20)
             {
                 return Ok(None);
             }
@@ -1395,7 +1396,7 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
             )?;
             let id = i32::try_from(tx.last_insert_rowid())?;
             tx.commit()?;
-            tracing::info!(account, character = id, class = alt.class, fame = alt.fame, items = ?alt.items, "persona level-20 alt provisioned (synthetic, once per persona)");
+            tracing::info!(account, character = id, class = alt.class, fame = alt.fame, items = ?alt.items, beside, "persona level-20 alt provisioned (synthetic)");
             Ok(Some(id))
         })
         .await

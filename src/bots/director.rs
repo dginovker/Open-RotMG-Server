@@ -12,6 +12,83 @@ mod tests;
 // Dec 18 2026: yielding bots took 4.5 min median (9.5 min p90) to leave via Nexus; 4 slots let 32 logins in 4 h hit "world full".
 pub(crate) const HUMAN_HEADROOM: usize = 8;
 
+/// Owner, Dec 2026: the Godlands train always has an 8/8 and a 6/8 in it; every online level 20 was 0/8.
+const CHAMPIONS: [usize; 2] = [8, 6];
+
+struct Veteran {
+    account: i32,
+    character: i32,
+    maxed: usize,
+}
+type Veterans = BTreeMap<&'static str, Veteran>;
+
+/// The strength the train still lacks, strongest first.
+fn vacancy(veterans: &Veterans) -> Option<usize> {
+    CHAMPIONS
+        .into_iter()
+        .enumerate()
+        .find(|(rank, maxed)| veterans.values().filter(|v| v.maxed >= *maxed).count() <= *rank)
+        .map(|(_, maxed)| maxed)
+}
+
+/// An offline persona living as a character this strong, else one given such a character.
+async fn champion(
+    app: &App,
+    wanted: usize,
+    candidates: &[(Profile, usize)],
+) -> Result<Option<(Profile, Character)>> {
+    let mut able = Vec::new();
+    for &(profile, _) in candidates.iter().filter(|(p, _)| {
+        persona::maxed(p.stars) >= wanted
+            && p.role != persona::Role::Trader
+            && persona::rides_train(p)
+    }) {
+        let Some(character) = known_character(app, profile).await? else {
+            continue;
+        };
+        if maxed(app, &character) >= wanted {
+            return Ok(Some((profile, character)));
+        }
+        able.push((profile, character.account));
+    }
+    // The weakest who qualify, so that a 6/8 seat does not use up the 8/8 personas.
+    able.sort_by_key(|(p, _)| persona::maxed(p.stars));
+    for (profile, account) in able {
+        let strong = persona::champion(&profile, &app.content, &mut rand::thread_rng())?;
+        if let Some(id) = app.store.persona_alt(account, strong, true).await? {
+            return Ok(Some((profile, app.store.load(account, id).await?)));
+        }
+    }
+    Ok(None)
+}
+
+fn maxed(app: &App, character: &Character) -> usize {
+    if character.level == 20 {
+        app.content.classes[&character.class].maxed_stats(&character.base)
+    } else {
+        0
+    }
+}
+
+/// The persona's character, or nothing if a human now owns its name.
+async fn known_character(app: &App, profile: Profile) -> Result<Option<Character>> {
+    match runtime::persona_character(app, profile).await {
+        Ok(character) => Ok(Some(character)),
+        Err(error)
+            if error
+                .downcast_ref::<crate::store::Rejected>()
+                .is_some_and(|r| r.0 == "persona name is already in use") =>
+        {
+            tracing::info!(
+                name = profile.name,
+                "persona name belongs to another account; not impersonating it"
+            );
+            Ok(None)
+        }
+        Err(error) => Err(error).with_context(|| format!("provision persona {}", profile.name)),
+    }
+}
+
 #[derive(Default)]
 struct Traders {
     /// By identity: the account and the kinds it could offer when it logged in.
@@ -57,17 +134,29 @@ async fn fill(
     app: &App,
     done: &mpsc::Sender<Departure>,
     online: &mut BTreeMap<&'static str, i32>,
-    veterans: &mut BTreeSet<&'static str>,
+    veterans: &mut Veterans,
     traders: &Traders,
     resting: &BTreeMap<&'static str, Instant>,
 ) -> Result<()> {
     if online.len() >= app.bot_population {
         return Ok(());
     }
+    // Permadeath restarts a veteran at level 1; its seat goes to another level 20.
+    let mut fallen = Vec::new();
+    for (&identity, v) in veterans.iter() {
+        if !app
+            .store
+            .source_character_alive(v.account, v.character)
+            .await?
+        {
+            fallen.push(identity);
+        }
+    }
+    veterans.retain(|identity, _| !fallen.contains(identity));
     let targets = targets(app.bot_population - app.bot_veterans);
     let classes = app.content.classes.len();
     let mut counts = [0usize; 4];
-    for (&identity, &account) in online.iter().filter(|(i, _)| !veterans.contains(*i)) {
+    for (&identity, &account) in online.iter().filter(|(i, _)| !veterans.contains_key(*i)) {
         counts[rank_band(identity, app.store.account_stars(account).await?, classes)] += 1;
     }
     let mut profiles: Vec<_> = persona::PERSONAS
@@ -109,15 +198,32 @@ async fn fill(
     }
     let mut below_twenty = BTreeSet::new();
     let mut veterans_exhausted = false;
+    let mut champions_exhausted = false;
     while online.len() < app.bot_population {
         // Owner, Nov 2026: extra slots beyond the rank mix go to level 20s, so the Realm has enough of them.
         let veteran = !veterans_exhausted && veterans.len() < app.bot_veterans;
+        let mut strong = None;
+        if veteran
+            && !champions_exhausted
+            && let Some(wanted) = vacancy(veterans)
+        {
+            strong = champion(app, wanted, &candidates).await?;
+            if strong.is_none() {
+                champions_exhausted = true;
+                tracing::warn!(
+                    wanted,
+                    "no free persona for a champion seat; filling with any level 20"
+                );
+            }
+        }
         let Some(index) = candidates
             .iter()
             .enumerate()
             .filter(|(_, (p, band))| {
-                if veteran {
-                    !p.is_guest() && !below_twenty.contains(p.identity)
+                if let Some((champion, _)) = &strong {
+                    p.identity == champion.identity
+                } else if veteran {
+                    !p.is_guest() && !below_twenty.contains(p.identity) && persona::rides_train(p)
                 } else {
                     counts[*band] < targets[*band]
                 }
@@ -144,25 +250,21 @@ async fn fill(
             break;
         };
         let (profile, candidate_band) = candidates.swap_remove(index);
-        let character = match runtime::persona_character(app, profile).await {
-            Ok(character) => character,
-            Err(error)
-                if error
-                    .downcast_ref::<crate::store::Rejected>()
-                    .is_some_and(|r| r.0 == "persona name is already in use") =>
-            {
-                tracing::info!(
-                    name = profile.name,
-                    "persona name belongs to another account; not impersonating it"
-                );
-                continue;
-            }
-            Err(error) => {
-                return Err(error).with_context(|| format!("provision persona {}", profile.name));
-            }
+        let character = match strong {
+            Some((_, character)) => character,
+            None => match known_character(app, profile).await? {
+                Some(character) => character,
+                None => continue,
+            },
         };
         let account = character.account;
         let name = character.name.clone();
+        let seat = Veteran {
+            account,
+            character: character.id,
+            maxed: maxed(app, &character),
+        };
+        let maxed = seat.maxed;
         let band = rank_band(
             profile.identity,
             app.store.account_stars(account).await?,
@@ -197,7 +299,7 @@ async fn fill(
         }
         online.insert(profile.identity, account);
         if veteran {
-            veterans.insert(profile.identity);
+            veterans.insert(profile.identity, seat);
         } else {
             counts[band] += 1;
         }
@@ -207,6 +309,7 @@ async fn fill(
             profile = profile.identity,
             band,
             veteran,
+            maxed,
             ?counts,
             ?targets,
             online = online.len(),
@@ -431,7 +534,7 @@ async fn maintain(
     done: &mpsc::Sender<Departure>,
     departed: &mut mpsc::Receiver<Departure>,
     online: &mut BTreeMap<&'static str, i32>,
-    veterans: &mut BTreeSet<&'static str>,
+    veterans: &mut Veterans,
     traders: &mut Traders,
     resting: &mut BTreeMap<&'static str, Instant>,
 ) -> Result<()> {
@@ -588,7 +691,7 @@ pub(super) async fn start(app: &App) -> Result<()> {
     );
     let (done, mut departed) = mpsc::channel((app.bot_population + app.bot_traders).max(1));
     let mut online = BTreeMap::new();
-    let mut veterans = BTreeSet::new();
+    let mut veterans = Veterans::new();
     let mut traders = Traders::default();
     let mut resting = BTreeMap::new();
     maintain(

@@ -1,0 +1,32 @@
+name: Lane check
+on:
+  push:
+    branches: ['check/**']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: check-${{ github.sha }}
+          restore-keys: check-
+      - run: rustup toolchain install 1.94.1 --profile minimal --component clippy --component rustfmt && rustup default 1.94.1
+      - run: |
+          set -o pipefail
+          mapfile -t args < check.args
+          cargo "${args[@]}" 2>&1 | tee check.log
+        env:
+          RUST_MIN_STACK: '33554432'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: check, path: check.log, retention-days: 3 }

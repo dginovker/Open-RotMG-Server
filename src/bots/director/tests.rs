@@ -112,7 +112,7 @@ async fn population_skips_a_persona_whose_earlier_session_still_holds_the_accoun
         &app,
         &done,
         &mut online,
-        &mut BTreeSet::new(),
+        &mut Veterans::new(),
         &Traders::default(),
         &resting,
     )
@@ -144,7 +144,7 @@ async fn drain_blocks_population_writes_and_shutdown_is_not_a_critical_exit() {
         &done,
         &mut departed,
         &mut online,
-        &mut BTreeSet::new(),
+        &mut Veterans::new(),
         &mut Traders::default(),
         &mut resting,
     )
@@ -273,7 +273,7 @@ async fn ordinary_session_logout_and_reopen_preserve_career_and_selected_living_
             &done,
             &mut departed,
             &mut online,
-            &mut BTreeSet::new(),
+            &mut Veterans::new(),
             &mut Traders::default(),
             &mut resting,
         )
@@ -512,7 +512,7 @@ async fn veteran_slots_admit_only_level_20s_beyond_the_rank_mix() {
     let (_dir, mut app) = crate::server::test_app();
     (app.bot_population, app.bot_veterans) = (3, 2);
     let (done, _departed) = mpsc::channel(3);
-    let (mut online, mut veterans) = (BTreeMap::new(), BTreeSet::new());
+    let (mut online, mut veterans) = (BTreeMap::new(), Veterans::new());
     fill(
         &app,
         &done,
@@ -526,11 +526,14 @@ async fn veteran_slots_admit_only_level_20s_beyond_the_rank_mix() {
     assert_eq!((online.len(), veterans.len()), (3, 2));
     for profile in persona::PERSONAS
         .iter()
-        .filter(|p| veterans.contains(p.identity))
+        .filter(|p| veterans.contains_key(p.identity))
     {
-        let character = runtime::persona_character(&app, *profile).await.unwrap();
+        let seat = &veterans[profile.identity];
+        let character = app.store.load(seat.account, seat.character).await.unwrap();
         assert_eq!(character.level, 20, "{}", profile.name);
+        assert!(persona::rides_train(profile), "{}", profile.name);
     }
+    assert_eq!(vacancy(&veterans), None, "one 8/8 and one at least 6/8");
     app.shutdown.send_replace(true);
 }
 
@@ -546,12 +549,13 @@ async fn missing_level_20s_do_not_starve_the_rank_bands() {
             .unwrap()
             .level
             == 20
+            || persona::maxed(profile.stars) >= CHAMPIONS[1]
         {
             resting.insert(profile.identity, later);
         }
     }
     let (done, _departed) = mpsc::channel(3);
-    let (mut online, mut veterans) = (BTreeMap::new(), BTreeSet::new());
+    let (mut online, mut veterans) = (BTreeMap::new(), Veterans::new());
     fill(
         &app,
         &done,
@@ -577,7 +581,7 @@ async fn bots_leave_admission_headroom_for_humans() {
         &app,
         &done,
         &mut online,
-        &mut BTreeSet::new(),
+        &mut Veterans::new(),
         &Traders::default(),
         &BTreeMap::new(),
     )
@@ -614,7 +618,7 @@ async fn a_refused_login_leaves_the_population_worker_running() {
             &app,
             &done,
             &mut online,
-            &mut BTreeSet::new(),
+            &mut Veterans::new(),
             &Traders::default(),
             &BTreeMap::new(),
         )
@@ -701,7 +705,7 @@ async fn trader_seats_come_on_top_of_a_full_population_and_only_go_to_owners_of_
         .unwrap();
     played(&app).await;
     let (done, _departed) = mpsc::channel(58);
-    let (mut online, mut veterans) = (BTreeMap::new(), BTreeSet::new());
+    let (mut online, mut veterans) = (BTreeMap::new(), Veterans::new());
     let (mut traders, resting) = (Traders::default(), BTreeMap::new());
     fill(&app, &done, &mut online, &mut veterans, &traders, &resting)
         .await

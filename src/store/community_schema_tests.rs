@@ -105,11 +105,17 @@ async fn persona_alt_is_added_only_while_no_living_level_twenty_exists() {
     let mut alt = Character::fresh(content.get(crate::content::WIZARD).unwrap()).unwrap();
     alt.level = 20;
     let id = store
-        .persona_alt(account, alt.clone())
+        .persona_alt(account, alt.clone(), false)
         .await
         .unwrap()
         .unwrap();
-    assert!(store.persona_alt(account, alt).await.unwrap().is_none());
+    assert!(
+        store
+            .persona_alt(account, alt, false)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let added = store.load(account, id).await.unwrap();
     assert!(added.alive && added.level == 20 && added.account == account);
 }

@@ -193,6 +193,23 @@ fn prerequisites(content: &Content, class: u16, needed: &mut BTreeMap<u16, i32>)
     }
 }
 
+/// Stats a level 20 of this much experience has maxed.
+pub(super) fn maxed(stars: i32) -> usize {
+    (stars * 8 / 45).min(8) as usize
+}
+
+/// Whether this persona spends level 20 in the Godlands train.
+pub(super) fn rides_train(p: &Profile) -> bool {
+    bands::suitable(20, p.identity) == 4 && !quests::hunts_quests(p)
+}
+
+/// A strong character for the train; hardly any fame, so its death does not lift the fame boards.
+pub(super) fn champion(p: &Profile, content: &Content, rng: &mut impl Rng) -> Result<Character> {
+    let class = *content.classes.keys().choose(rng).context("no classes")?;
+    let exp = level_start(20)? + rng.gen_range(0..100_000);
+    character(content, class, 20, exp, p.stars, rng)
+}
+
 fn character(
     content: &Content,
     class: u16,
@@ -214,12 +231,8 @@ fn character(
         }
         ch.base[i] = ch.base[i].min(rules.caps[i]);
     }
-    let maxed = if level == 20 {
-        (stars * 8 / 45).min(8)
-    } else {
-        0
-    };
-    for i in MAX_ORDER.into_iter().take(maxed as usize) {
+    let maxed = if level == 20 { maxed(stars) } else { 0 };
+    for i in MAX_ORDER.into_iter().take(maxed) {
         ch.base[i] = rules.caps[i];
     }
     // Experienced accounts can equip a leveling character without granting maxed stats.

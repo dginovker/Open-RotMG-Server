@@ -24,8 +24,7 @@ pub(super) fn tier(terrain: u8) -> u8 {
         _ => 0,
     }
 }
-fn suitable(v: &PlayerView, identity: &str) -> u8 {
-    let level = v.character.level;
+pub(super) fn suitable(level: i32, identity: &str) -> u8 {
     // Owner, Nov 2026: 90% of level 20s farm the Godlands, 10% fewer per level below, at least 5%.
     let chance = (0.9 - 0.1 * (20 - level) as f64).max(0.05);
     let roll = (super::persona::seed(&format!("{identity}:godlands:{level}")) >> 11) as f64
@@ -151,7 +150,7 @@ impl Bands {
                 );
             }
         }
-        self.limit = suitable(v, identity);
+        self.limit = suitable(v.character.level, identity);
         if v.map.template.as_deref() != Some("realm") {
             return false;
         }
@@ -312,7 +311,7 @@ mod tests {
             v.character.level = level;
             let farmers = crate::bots::persona::PERSONAS
                 .iter()
-                .filter(|p| suitable(&v, p.identity) == 4)
+                .filter(|p| suitable(level, p.identity) == 4)
                 .count() as f64;
             let actual = farmers / crate::bots::persona::PERSONAS.len() as f64;
             assert!((actual - share).abs() < 0.08, "level {level}: {actual}");
