@@ -129,6 +129,9 @@ impl Society {
     pub(super) fn inhabitant(&self, account: i32) -> bool {
         self.actors.contains(&account)
     }
+    pub(super) fn invites_person(&self, plan: &Plan) -> bool {
+        matches!(plan, Plan::Invite { peer, .. } if !self.inhabitant(peer.account))
+    }
     pub(super) fn unregister(&mut self, account: i32) {
         self.leave(account);
         self.actors.remove(&account);
@@ -492,6 +495,17 @@ fn godlands_farmer_does_not_start_or_accept_a_speed_outing() {
     );
     assert!(progression::ready(&v, &c, 0x718));
     assert!(society.next(&brain, &v, &c, false).is_none());
+    for (account, person) in [(2, false), (3, true)] {
+        let peer = Member {
+            account,
+            name: "Peer".into(),
+        };
+        let purpose = Purpose::Equipment;
+        assert_eq!(
+            society.invites_person(&Plan::Invite { peer, purpose }),
+            person
+        );
+    }
     society.apply(
         Member {
             account: 2,
@@ -526,40 +540,21 @@ impl Brain {
         &self,
         plan: Plan,
         v: &PlayerView,
-        content: &Content,
     ) -> Result<dialogue::Request> {
-        let (peer, intents, event) = match &plan {
-            Plan::Invite { peer, purpose } => (
-                peer,
-                vec![dialogue::Intent::Invite],
-                format!(
-                    "Invite {} to {}. This is your own plan, not a player command. Begin with the intended recipient's name followed by comma and space, once. Do not claim they already agreed.",
-                    peer.name,
-                    purpose.description()
-                ),
-            ),
-            Plan::Answer(o) => (
-                &o.from,
-                vec![if o.purpose.ready(v, content) {
-                    dialogue::Intent::Join
-                } else {
-                    dialogue::Intent::Decline
-                }],
-                format!(
-                    "{} invited you: {}. Join means share the activity while making your own travel and combat choices. Decline if not ready.",
-                    o.from.name,
-                    o.text
-                        .as_deref()
-                        .context("unspoken invitation has no verbal answer")?
-                ),
-            ),
+        let Plan::Invite { peer, purpose } = &plan else {
+            anyhow::bail!("bots answer each other's invitations without words");
         };
+        let event = format!(
+            "Invite {} to {}. This is your own plan, not a player command. Begin with the intended recipient's name followed by comma and space, once. Do not claim they already agreed.",
+            peer.name,
+            purpose.description()
+        );
         let actor = v
             .objects
             .iter()
             .find(|o| o.account == Some(peer.account))
             .context("invitation peer no longer visible")?;
-        let payload = serde_json::json!({"bot":{"name":self.mind.market.name.as_str(),"world":v.map.name,"level":v.character.level,"hp":v.character.hp,"max_hp":v.character.stats[0],"mp":v.character.mp,"priorities":{"recovery":self.profile.recovery,"resources":self.profile.resources,"companions":self.profile.companions}},"speaker":{"name":peer.name,"level":actor.level},"allowed_intents":intents,"automatic":true,"message":event});
+        let payload = serde_json::json!({"bot":{"name":self.mind.market.name.as_str(),"world":v.map.name,"level":v.character.level,"hp":v.character.hp,"max_hp":v.character.stats[0],"mp":v.character.mp,"priorities":{"recovery":self.profile.recovery,"resources":self.profile.resources,"companions":self.profile.companions}},"speaker":{"name":peer.name,"level":actor.level},"allowed_intents":[dialogue::Intent::Invite],"automatic":true,"message":event});
         Ok(dialogue::Request {
             speaker: actor.id,
             name: peer.name.clone(),

@@ -1195,10 +1195,10 @@ pub(super) async fn launch(
                         let speaking=app.dialogue.clone().filter(|service|service.automatic_available());
                         let mut society=app.society.lock().expect("adventure registry poisoned");
                         if let Some(plan)=society.next(&brain,&view,&app.content,speaking.is_some()) {
-                            // An unspoken invitation gets no public answer.
-                            if let Some(service)=speaking.filter(|_|!matches!(&plan,adventures::Plan::Answer(o) if o.text.is_none())) {
+                            // Bots arrange outings among themselves without words, so requests are left for people.
+                            if let Some(service)=speaking.filter(|_|society.invites_person(&plan)) {
                                 drop(society);
-                                let request=brain.adventure_request(plan,&view,&app.content)?;
+                                let request=brain.adventure_request(plan,&view)?;
                                 pending=Some(dialogue::Pending::start(service,request,profile));
                             } else {
                                 let owner=adventures::Member{account,name:brain.mind.market.name.as_str().into()};

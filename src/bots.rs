@@ -1430,7 +1430,7 @@ impl Brain {
         if self.agreement.is_none()
             && !self.profile.seated
             && peaceful(&s.enemies, v.position)
-            && let Some(social) = self.mind.social.decide(v)
+            && let Some(social) = self.mind.social.decide(v, &self.holiday.humans)
             && (!matches!(social.goal, Goal::Follow(_)) || s.quarry.is_none())
         {
             return Ok((Activity::Social, social));

@@ -783,6 +783,35 @@ fn a_bot_uses_potions_saved_in_any_vault_chest() {
 }
 
 #[test]
+fn every_priced_item_has_a_short_name_the_parser_reads_back() {
+    let c = crate::world::test_content();
+    for kind in c.item_values.kinds() {
+        let name = goods_text(&goods(kind, 1), &c).unwrap();
+        assert_eq!(
+            parse_goods(&name.to_ascii_lowercase(), &c),
+            Some(goods(kind, 1)),
+            "{name}"
+        );
+        // Untiered items have no shorter form that a source shows.
+        let tiered = c.objects[&(kind as u16)].tier.is_some();
+        assert!(!tiered || name.len() <= 19, "{name}");
+    }
+    for (kind, name) in [
+        (2756, "1 para dex"),
+        (0xa95, "1 moon robe"),
+        (0xb08, "1 t12 staff"),
+        (0xa1f, "1 att"),
+        (0xa65, "1 Golden Quiver"),
+    ] {
+        assert_eq!(goods_text(&goods(kind, 1), &c).unwrap(), name);
+    }
+    for ad in ["S> Life [ 5 Def ]", "S>Life(5 Def)", "b> 5 def [life] @Bob"] {
+        let life = [goods(LIFE, 1), goods(DEFENSE, 5)];
+        assert_eq!(parse_quote(ad, &c), Some(life), "{ad}");
+    }
+}
+
+#[test]
 fn oryx_collectibles_trade_for_owner_priced_potions_under_nicknames() {
     let c = crate::world::test_content();
     let kind = |name| i32::from(c.named(name).unwrap().kind);
@@ -793,10 +822,8 @@ fn oryx_collectibles_trade_for_owner_priced_potions_under_nicknames() {
         .map(|k| i32::from(*k))
         .filter(|k| crate::bots::holiday::collectible(&c, *k))
         .collect();
-    assert_eq!(
-        collectibles,
-        NICKNAMES.iter().map(|(name, _)| kind(name)).collect()
-    );
+    let nicknamed: BTreeSet<i32> = NICKNAMES.iter().map(|(name, _)| kind(name)).collect();
+    assert!(collectibles.is_subset(&nicknamed));
     assert!(fair(&[goods(chicken, 1), goods(LIFE, 3)], &c));
     assert!(!fair(&[goods(chicken, 1), goods(LIFE, 2)], &c));
     assert!(fair(&[goods(kind("Gold Medal"), 1), goods(DEFENSE, 2)], &c));

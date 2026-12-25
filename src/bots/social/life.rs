@@ -475,7 +475,11 @@ impl Life {
         });
         weapon == v.character.items[0] && v.elapsed_ms.saturating_sub(since) < 1500
     }
-    pub(in crate::bots) fn decide(&mut self, v: &PlayerView) -> Option<Decision> {
+    pub(in crate::bots) fn decide(
+        &mut self,
+        v: &PlayerView,
+        people: &BTreeSet<i32>,
+    ) -> Option<Decision> {
         if self.gift.is_some() {
             return Some(idle());
         }
@@ -495,10 +499,12 @@ impl Life {
             }
             self.next_request = v.elapsed_ms + 60000;
         }
+        // In the Nexus bots greeting each other pushed the trade ads out of the chat window.
         if let Some(p) = v.objects.iter().find(|p| {
             p.account
                 .is_some_and(|a| self.known(a) && !self.recognized.contains(&a))
                 && p.hp > 0
+                && (v.map.template.as_deref() != Some("nexus") || people.contains(&p.id))
         }) {
             let account = p.account.unwrap();
             self.recognized.insert(account);
@@ -990,12 +996,33 @@ mod tests {
             v.map.name = map.into();
             v.map.template = Some(template.into());
             (life.outgoing, life.next_request) = (None, 0);
-            life.decide(&v);
+            life.decide(&v, &BTreeSet::new());
             assert_eq!(
                 life.outgoing.as_deref() == Some("Healer, heal please"),
                 asked,
                 "{map}"
             );
+        }
+    }
+
+    #[test]
+    fn in_the_nexus_bots_greet_people_and_not_each_other() {
+        let (_, mut v) = crate::bots::quest_tests::fixture();
+        let friend = &mut v.objects[0];
+        (friend.account, friend.name, friend.hp) = (Some(2), "Friend".into(), 100);
+        let person = BTreeSet::from([friend.id]);
+        for (template, people, greets) in [
+            ("nexus", BTreeSet::new(), false),
+            ("nexus", person, true),
+            ("realm", BTreeSet::new(), true),
+        ] {
+            v.map.template = Some(template.into());
+            let mut life = Life::default();
+            life.remember(&v, 2, "Friend".into(), Interaction::HealedBy, 50);
+            life.next_request = u64::MAX;
+            life.decide(&v, &people);
+            let greeting = Some("Friend, good to see you again");
+            assert_eq!(life.outgoing.as_deref() == greeting, greets, "{template}");
         }
     }
 

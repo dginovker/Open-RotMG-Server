@@ -151,7 +151,6 @@ async fn review_enter_revision_race_cancels_call_and_dialogue_before_text_or_soc
                 purpose: adventures::Purpose::Equipment,
             },
             &view,
-            &app.content,
         )
         .unwrap();
     let reply = dialogue::Reply {

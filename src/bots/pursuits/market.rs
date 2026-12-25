@@ -1937,14 +1937,75 @@ impl Market {
 }
 pub(in crate::bots) const SPEED: i32 = 0xa21;
 const LIFE_GEAR_TIER: u8 = 10;
-/// Holiday collectible nicknames as 2012 traders typed them.
-const NICKNAMES: [(&str, &str); 6] = [
+/// Shorter names 2012 traders typed. A bot writes the first one listed for an item and reads them all.
+/// Gear and potions: 2012 chat in YTTSrb6Ydsw, NXm4dhW9IOk and 219DV88QRpI ("exa def", "deepsorc"). Every ring
+/// grade and stat was seen there, though not every pair. The holiday names, dhide and hydra come from earlier footage.
+const NICKNAMES: [(&str, &str); 65] = [
     ("Chicken Leg of Doom", "chicken leg"),
     ("Anatis Staff", "anatis"),
     ("America Ring", "usa ring"),
     ("Gold Medal", "gold medal"),
     ("Silver Medal", "silver medal"),
     ("Bronze Medal", "bronze medal"),
+    ("Potion of Speed", "spd"),
+    ("Potion of Speed", "speed"),
+    ("Potion of Defense", "def"),
+    ("Potion of Defense", "defense"),
+    ("Potion of Attack", "att"),
+    ("Potion of Attack", "atk"),
+    ("Potion of Attack", "attack"),
+    ("Potion of Dexterity", "dex"),
+    ("Potion of Wisdom", "wis"),
+    ("Potion of Vitality", "vit"),
+    ("Potion of Life", "life"),
+    ("Potion of Mana", "mana"),
+    ("Ring of Superior Health", "sup hp"),
+    ("Ring of Superior Defense", "sup def"),
+    ("Ring of Paramount Health", "para hp"),
+    ("Ring of Paramount Magic", "para mp"),
+    ("Ring of Paramount Attack", "para atk"),
+    ("Ring of Paramount Defense", "para def"),
+    ("Ring of Paramount Speed", "para spd"),
+    ("Ring of Paramount Vitality", "para vit"),
+    ("Ring of Paramount Wisdom", "para wis"),
+    ("Ring of Paramount Dexterity", "para dex"),
+    ("Ring of Exalted Health", "exa hp"),
+    ("Ring of Exalted Magic", "exa mp"),
+    ("Ring of Exalted Attack", "exa atk"),
+    ("Ring of Exalted Defense", "exa def"),
+    ("Ring of Exalted Speed", "exa spd"),
+    ("Ring of Exalted Vitality", "exa vit"),
+    ("Ring of Exalted Wisdom", "exa wis"),
+    ("Ring of Exalted Dexterity", "exa dex"),
+    ("Drake Hide Armor", "dhide"),
+    ("Drake Hide Armor", "drake hide"),
+    ("Hippogriff Hide Armor", "hippo"),
+    ("Hydra Skin Armor", "hydra"),
+    ("Vengeance Armor", "veng armor"),
+    ("Abyssal Armor", "abby"),
+    ("Robe of the Master", "master robe"),
+    ("Robe of the Shadow Magus", "magus"),
+    ("Robe of the Moon Wizard", "moon robe"),
+    ("Dragonsoul Sword", "dsoul"),
+    ("Fire Dagger", "fdagger"),
+    ("Ragetalon Dagger", "rage"),
+    ("Emeraldshard Dagger", "emmy"),
+    ("Agateclaw Dagger", "agate"),
+    ("Golden Bow", "gbow"),
+    ("Verdant Bow", "vbow"),
+    ("Bow of Fey Magic", "fey"),
+    ("Wand of Deep Sorcery", "deepsorc"),
+    ("Staff of Horror", "horror"),
+    ("Staff of Necrotic Arcana", "necrotic"),
+    ("Cloak of the Red Agent", "red agent"),
+    ("Magesteel Quiver", "magesteel"),
+    ("Essence Tap Skull", "etap"),
+    ("Cracked Crystal Skull", "cracked skull"),
+    ("Destruction Sphere Spell", "dsphere"),
+    ("Demonhunter Trap", "demonhunter"),
+    ("Dragonstalker Trap", "dstalker"),
+    ("Timelock Orb", "timelock"),
+    ("Scepter of Skybolts", "skybolts"),
 ];
 /// A bot keeps one of each Oryx keepsake it collects (about one kind per bot) and sells the rest for potions.
 fn collector(v: &PlayerView, kind: i32) -> bool {
@@ -2106,19 +2167,19 @@ fn bounded_quote(give: &Goods, want: &Goods, c: &Content) -> Option<[Goods; 2]> 
     rounded
 }
 pub(in crate::bots) fn goods_text(g: &Goods, c: &Content) -> Result<String> {
-    let name = match g.kind {
-        SPEED => "spd",
-        DEFENSE => "def",
-        LIFE => "life",
-        0xad3 => "dhide",
-        0xaf9 => "hydra",
-        _ => {
-            let name = &c.get(u16::try_from(g.kind)?)?.name;
-            NICKNAMES
-                .iter()
-                .find(|(full, _)| full == name)
-                .map_or(name.as_str(), |(_, nick)| nick)
-        }
+    let item = c.get(u16::try_from(g.kind)?)?;
+    let name = if let Some((_, nick)) = NICKNAMES.iter().find(|(full, _)| *full == item.name) {
+        (*nick).to_owned()
+    } else if let Some(tier) = item.tier
+        && item.name.len() > 17
+        && let Some(word) = TYPE_WORDS
+            .iter()
+            .find(|word| slot_type(word) == Some(item.slot_type))
+    {
+        // "selling t7 bow", "S> t4 skull 1 speed": how the December 8 sample shortened gear without a nickname.
+        format!("t{tier} {word}")
+    } else {
+        item.name.clone()
     };
     Ok(format!("{} {name}", g.quantity))
 }
@@ -2147,35 +2208,31 @@ pub(in crate::bots) fn parse_goods(s: &str, c: &Content) -> Option<Goods> {
         .iter()
         .find(|(_, nick)| *nick == name)
         .map_or(name, |(full, _)| full);
-    let kind = match name {
-        "spd" | "speed" => SPEED,
-        "def" | "defense" => DEFENSE,
-        "life" => LIFE,
-        "dhide" => 0xad3,
-        "hydra" => 0xaf9,
-        _ => {
-            // Live: "buying t4 scepter" went unanswered; 2012 players named gear by tier and type.
-            let tiered = name
-                .strip_prefix('t')
-                .and_then(|s| s.split_once(' '))
-                .and_then(|(tier, kind)| Some((tier.parse().ok()?, slot_type(kind)?)));
-            let mut items = c.objects.values().filter(|o| {
-                o.class == "Equipment"
-                    && match tiered {
-                        Some((tier, slot)) => o.tier == Some(tier) && o.slot_type == slot,
-                        None => o.name.eq_ignore_ascii_case(name),
-                    }
-            });
-            let kind = i32::from(items.next()?.kind);
-            if items.next().is_some() {
-                return None;
+    // Live: "buying t4 scepter" went unanswered; 2012 players named gear by tier and type.
+    let tiered = name
+        .strip_prefix('t')
+        .and_then(|s| s.split_once(' '))
+        .and_then(|(tier, kind)| Some((tier.parse().ok()?, slot_type(kind)?)));
+    let mut items = c.objects.values().filter(|o| {
+        o.class == "Equipment"
+            && match tiered {
+                Some((tier, slot)) => o.tier == Some(tier) && o.slot_type == slot,
+                None => o.name.eq_ignore_ascii_case(name),
             }
-            kind
-        }
-    };
+    });
+    let kind = i32::from(items.next()?.kind);
+    if items.next().is_some() {
+        return None;
+    }
     Some(Goods { kind, quantity })
 }
 
+/// One word per type `slot_type` reads, for writing gear by tier.
+const TYPE_WORDS: [&str; 21] = [
+    "sword", "dagger", "bow", "tome", "shield", "leather", "heavy", "wand", "spell", "seal",
+    "cloak", "robe", "quiver", "helm", "staff", "poison", "skull", "trap", "orb", "prism",
+    "scepter",
+];
 fn slot_type(word: &str) -> Option<i32> {
     Some(match word.strip_suffix('s').unwrap_or(word) {
         "sword" => 1,
@@ -2248,7 +2305,11 @@ pub(in crate::bots) fn parse_advertisement(
     let explicit = body
         .split_once(" for ")
         .or_else(|| body.split_once('='))
-        .or_else(|| body.strip_suffix(')').and_then(|s| s.split_once(" (")));
+        // "S> Life [ 5 Def ]", "B>Necrotic(1ATK)"
+        .or_else(|| {
+            let priced = body.strip_suffix([')', ']'])?;
+            priced.split_once(['(', '['])
+        });
     let mut candidates = Vec::new();
     if let Some((first, second)) = explicit {
         candidates.push([parse(first.trim())?, parse(second.trim())?]);

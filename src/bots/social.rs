@@ -243,7 +243,7 @@ pub(super) async fn market(
                 account = v.session.account,
                 "market speech discarded: intent or held goods changed"
             );
-        } else if let Some(service) = &app.dialogue {
+        } else {
             if brain
                 .market_words
                 .as_ref()
@@ -255,9 +255,10 @@ pub(super) async fn market(
                 }
             }
             let words = if let Some((_, words)) = &brain.market_words {
-                Ok(Some(words.clone()))
+                Ok(words.clone())
             } else {
-                service.market_wording(
+                dialogue::market_wording(
+                    app.dialogue.as_ref(),
                     &brain.mind.market.name,
                     &message,
                     &app.content,
@@ -266,7 +267,7 @@ pub(super) async fn market(
                 )
             };
             match words {
-                Ok(Some(words)) => {
+                Ok(words) => {
                     brain.market_words = Some((message.clone(), words.clone()));
                     let mut generated = message.clone();
                     generated.text = words;
@@ -324,29 +325,11 @@ pub(super) async fn market(
                         }
                     }
                 }
-                Ok(None) => {}
                 Err(error) => {
                     brain.mind.market.outgoing = None;
-                    if matches!(
-                        error.downcast_ref::<dialogue::Failure>(),
-                        Some(dialogue::Failure::LocalCapacity | dialogue::Failure::AutomaticBudget)
-                    ) {
-                        tracing::info!(
-                            account = v.session.account,
-                            %error,
-                            "market speech skipped after admission denial; no substitute speech"
-                        );
-                    } else {
-                        tracing::error!(account=v.session.account, %error, "market generation failed; no substitute speech");
-                    }
+                    tracing::error!(account=v.session.account, text=message.text, %error, "market line has no wording");
                 }
             }
-        } else {
-            brain.mind.market.outgoing = None;
-            tracing::warn!(
-                account = v.session.account,
-                "market speech unavailable: dialogue service disabled; no substitute speech"
-            );
         }
     }
     if before != brain.mind {
