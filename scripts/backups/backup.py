@@ -69,7 +69,11 @@ COLLECTION_GAME = {**PORTABLE_GAME, 'collections': ('account', 'item', 'found_at
 WORLD_SQL = "CREATE TABLE world_events(event TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('terminal','inventory','stamp')),version INTEGER NOT NULL CHECK(version=1),content_fp TEXT NOT NULL,payload TEXT NOT NULL CHECK(json_valid(payload)),payload_hash TEXT NOT NULL,status INTEGER NOT NULL CHECK(status BETWEEN 0 AND 3),result TEXT CHECK(result IS NULL OR json_valid(result)));\nCREATE TABLE world_entitlements(event TEXT NOT NULL REFERENCES world_events(event),ordinal INTEGER NOT NULL CHECK(ordinal>=0),owner_character INTEGER,item INTEGER NOT NULL CHECK(item BETWEEN 0 AND 65535),pickup_operation TEXT UNIQUE,status INTEGER NOT NULL CHECK(status IN (0,1,2,3)),PRIMARY KEY(event,ordinal));"
 WORLD_TABLES = {'world_events': ('event', 'kind', 'version', 'content_fp', 'payload', 'payload_hash', 'status', 'result'), 'world_entitlements': ('event', 'ordinal', 'owner_character', 'item', 'pickup_operation', 'status')}
 WORLD_GAME = {**COLLECTION_GAME, **WORLD_TABLES}
-GAME_SCHEMAS = {1: LEGACY_GAME, 2: GAME, 3: SHORE_GAME, 4: HISCORES_GAME, 5: ACTIONS_GAME, 6: SOCIAL_GAME, 7: UPDATES_GAME, 8: GOLD_GAME, 9: GUILDS_GAME, 10: REWARDS_GAME, 11: REWARDS_GAME, 12: SLOTS_GAME, 13: VAULTS_GAME, 14: FAME_GAME, 15: PICTURES_GAME, 16: COMMUNITY_GAME, 17: DEATH_FAME_GAME, 18: DEATH_FAME_GAME, 19: DISCORD_GOLD_GAME, 20: DISCORD_GOLD_GAME, 21: DISCORD_GOLD_GAME, 22: PORTABLE_GAME, 23: COLLECTION_GAME, 24: COLLECTION_GAME, 25: WORLD_GAME}
+TRADE_GOODS_SQL = 'CREATE TABLE trade_goods(trade TEXT PRIMARY KEY REFERENCES trade_transactions(id),traded_at INTEGER NOT NULL CHECK(traded_at>0),goods TEXT NOT NULL CHECK(json_valid(goods)))'
+TRADE_GOODS_GAME = {**WORLD_GAME, 'trade_goods': ('trade', 'traded_at', 'goods')}
+# Archive 26 is database version 25 plus trade_goods; the database number stays so the previous server can reopen it.
+LIVE_VERSION = 25
+GAME_SCHEMAS = {1: LEGACY_GAME, 2: GAME, 3: SHORE_GAME, 4: HISCORES_GAME, 5: ACTIONS_GAME, 6: SOCIAL_GAME, 7: UPDATES_GAME, 8: GOLD_GAME, 9: GUILDS_GAME, 10: REWARDS_GAME, 11: REWARDS_GAME, 12: SLOTS_GAME, 13: VAULTS_GAME, 14: FAME_GAME, 15: PICTURES_GAME, 16: COMMUNITY_GAME, 17: DEATH_FAME_GAME, 18: DEATH_FAME_GAME, 19: DISCORD_GOLD_GAME, 20: DISCORD_GOLD_GAME, 21: DISCORD_GOLD_GAME, 22: PORTABLE_GAME, 23: COLLECTION_GAME, 24: COLLECTION_GAME, 25: WORLD_GAME, 26: TRADE_GOODS_GAME}
 AUTH_GAME = {**GAME, 'credentials': ('account', 'email', 'password_hash')}
 AUTH_SHORE_GAME = {**SHORE_GAME, 'credentials': AUTH_GAME['credentials']}
 AUTH_HISCORES_GAME = {**HISCORES_GAME, 'credentials': AUTH_GAME['credentials'], 'discord_codes': ('account', 'hash', 'issued_at', 'expires_at')}
@@ -92,7 +96,8 @@ RESET_GAME = {**RELOADED_EMAIL_GAME, **RESET_TABLES}
 PRE_PORTABLE_GAME = {**RESET_GAME, **REALM_CLOSE_TABLES}
 RELOADED_PORTABLE_GAME = {**PRE_PORTABLE_GAME, **PORTABLE_TABLES}
 RELOADED_COLLECTION_GAME = {**RELOADED_PORTABLE_GAME, 'collections': COLLECTION_GAME['collections']}
-RELOADED_GAME = {**RELOADED_COLLECTION_GAME, **WORLD_TABLES}
+RELOADED_WORLD_GAME = {**RELOADED_COLLECTION_GAME, **WORLD_TABLES}
+RELOADED_GAME = {**RELOADED_WORLD_GAME, 'trade_goods': TRADE_GOODS_GAME['trade_goods']}
 DISCORD = {'levels': ('guild_id', 'user_id', 'username', 'xp', 'last_xp_at', 'last_message_id')}
 
 
@@ -224,6 +229,8 @@ def snapshot(path, schema, *, include_schema=False):
             for table, expected in COMMUNITY_SQL.items():
                 if db.execute("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?", (table,)).fetchone() != (expected,):
                     raise ValueError('Unsupported canonical community metadata: ' + table)
+        if 'trade_goods' in schema and db.execute("SELECT sql FROM sqlite_schema WHERE name='trade_goods'").fetchone() != (TRADE_GOODS_SQL,):
+            raise ValueError('Unsupported trade goods metadata')
         if 'discord_gold_grants' in schema:
             if db.execute("SELECT sql FROM sqlite_schema WHERE name='discord_gold_grants'").fetchone() != (DISCORD_GOLD_SQL,):
                 raise ValueError('Unsupported Discord gold grant metadata')
@@ -474,6 +481,17 @@ def validate_community(game):
         raise ValueError('Release community validation failed: ' + result.stderr.strip())
     if json.loads(result.stdout) != {'validated_minds': len(minds), 'validated_trade_receipts': len(ids)}:
         raise ValueError('Release community validator returned an invalid receipt')
+
+
+def validate_trade_goods(game):
+    trades = {row['id'] for row in game['trade_transactions']}
+    for row in game['trade_goods']:
+        goods = json.loads(row['goods'])
+        if (row['trade'] not in trades or type(row['traded_at']) is not int or row['traded_at'] <= 0
+                or type(goods) is not list or len(goods) != 2
+                or any(type(side) is not list or any(type(item) is not int or not 0 <= item <= 65535 for item in side) for side in goods)):
+            raise ValueError('Invalid trade goods')
+        trades.remove(row['trade'])
 
 
 def gameplay_fields(value):
@@ -758,6 +776,8 @@ def validate(bundle):
         validate_pictures(bundle['game'])
     if bundle['schema'] >= 16:
         validate_community(bundle['game'])
+    if bundle['schema'] >= 26:
+        validate_trade_goods(bundle['game'])
     validate_deaths(bundle['game'], bundle['schema'])
     return bundle
 
@@ -772,14 +792,17 @@ def gold_reward_sql(version):
 
 
 def export(game, discord, output, server_revision, bot_revision, validator_revision):
-    game_data, matched, stored_version = snapshot(game, [*GAME_SCHEMAS.values(), AUTH_GAME, AUTH_SHORE_GAME, AUTH_HISCORES_GAME, AUTH_ACTIONS_GAME, AUTH_SOCIAL_GAME, AUTH_UPDATES_GAME, AUTH_GOLD_GAME, AUTH_GUILDS_GAME, AUTH_REWARDS_GAME, AUTH_SLOTS_GAME, AUTH_VAULTS_GAME, RELOADED_FAME_GAME, RELOADED_PICTURES_GAME, RELOADED_COMMUNITY_GAME, RELOADED_DEATH_FAME_GAME, RELOADED_DISCORD_GOLD_GAME, RELOADED_EMAIL_GAME, RESET_GAME, PRE_PORTABLE_GAME, RELOADED_PORTABLE_GAME, RELOADED_COLLECTION_GAME, RELOADED_GAME], include_schema=True)
+    game_data, matched, stored_version = snapshot(game, [*GAME_SCHEMAS.values(), AUTH_GAME, AUTH_SHORE_GAME, AUTH_HISCORES_GAME, AUTH_ACTIONS_GAME, AUTH_SOCIAL_GAME, AUTH_UPDATES_GAME, AUTH_GOLD_GAME, AUTH_GUILDS_GAME, AUTH_REWARDS_GAME, AUTH_SLOTS_GAME, AUTH_VAULTS_GAME, RELOADED_FAME_GAME, RELOADED_PICTURES_GAME, RELOADED_COMMUNITY_GAME, RELOADED_DEATH_FAME_GAME, RELOADED_DISCORD_GOLD_GAME, RELOADED_EMAIL_GAME, RESET_GAME, PRE_PORTABLE_GAME, RELOADED_PORTABLE_GAME, RELOADED_COLLECTION_GAME, RELOADED_WORLD_GAME, RELOADED_GAME], include_schema=True)
+    if stored_version > LIVE_VERSION or ('trade_goods' in matched and stored_version != LIVE_VERSION):
+        raise ValueError('Unsupported database schema version')
+    if 'trade_goods' in matched:
+        stored_version = 26
     if 'credentials' in matched and (('email_verifications' in matched) != (stored_version >= 20)):
         raise ValueError('Unsupported email verification schema version')
     if 'credentials' in matched and (('email_password_resets' in matched) != (stored_version >= 21)):
         raise ValueError('Unsupported email reset schema version')
     versions = [v for v, schema in GAME_SCHEMAS.items() if schema == {k: c for k, c in matched.items() if k in game_data}]
-    if (stored_version > max(GAME_SCHEMAS) or
-            ((max(versions) >= 12 or stored_version >= 12) and stored_version not in versions)):
+    if (max(versions) >= 12 or stored_version >= 12) and stored_version not in versions:
         raise ValueError('Unsupported database schema version')
     if stored_version >= 18:
         with closing(sqlite3.connect(game)) as db:
@@ -872,12 +895,14 @@ CREATE TABLE vaults(account INTEGER NOT NULL REFERENCES accounts(id),chest INTEG
         definitions['game'] += "\nALTER TABLE collections ADD COLUMN source TEXT CHECK(source IS NULL OR (typeof(source)='text' AND length(trim(source)) BETWEEN 1 AND 128));"
     if bundle['schema'] >= 25:
         definitions['game'] += '\n' + WORLD_SQL
+    if bundle['schema'] >= 26:
+        definitions['game'] += '\n' + TRADE_GOODS_SQL + ';'
     for name, filename in [('game', 'game.db'), ('discord', 'levels.sqlite')]:
         with closing(sqlite3.connect(':memory:')) as db, db:
             db.execute('PRAGMA foreign_keys=ON')
             db.executescript(definitions[name])
             if name == 'game' and bundle['schema'] >= 5:
-                db.execute('PRAGMA user_version=' + str(bundle['schema']))
+                db.execute('PRAGMA user_version=' + str(min(bundle['schema'], LIVE_VERSION)))
             for table, fields in (GAME_SCHEMAS[bundle['schema']] if name == 'game' else DISCORD).items():
                 rows = bundle[name][table]
                 columns = tuple(c for c in fields if c != 'guid')

@@ -18,7 +18,7 @@ def legacy_copy(bundle):
     old['schema'] = 15
     for row in old['game']['collections']:
         del row['source']
-    for table in [*backup.PORTABLE_TABLES, *backup.WORLD_TABLES]:
+    for table in [*backup.PORTABLE_TABLES, *backup.WORLD_TABLES, 'trade_goods']:
         old['game'].pop(table, None)
     del old['game']['discord_gold_grants']
     del old['game']['legacy_claims'], old['game']['level_credits'], old['game']['bot_minds'], old['game']['trade_transactions']
@@ -49,6 +49,7 @@ class ReleaseContract(unittest.TestCase):
         for table in backup.PORTABLE_TABLES.keys() - {'save_namespace'}:
             self.assertEqual(migrated.pop(table), [])
         self.assertEqual(migrated.pop('discord_gold_grants'), [])
+        self.assertEqual(migrated.pop('trade_goods'), [])
         for table in ['bot_minds', 'trade_transactions']:
             self.assertEqual(migrated[table], original.get(table, []))
             if table not in original:
@@ -114,7 +115,26 @@ class ReleaseContract(unittest.TestCase):
                 for row in [(owner, 'discord_link', 123, None), (owner, 'invalid', 123, None), (owner, 'collection_top_half', 0, None), (owner, 'collection_top_half', 123, 0), (99999, 'discord_link', 123, None)]:
                     with self.subTest(row=row), self.assertRaises(sqlite3.IntegrityError):
                         db.execute('INSERT INTO gold_rewards VALUES(?,?,?,?)', row)
-            self.assertEqual(bundle['schema'], 25)
+            self.assertEqual(bundle['schema'], 26)
+            before_goods = deepcopy(bundle)
+            before_goods['schema'] = 25
+            del before_goods['game']['trade_goods']
+            archive25 = Path(temporary) / 'before-goods.gz'
+            archive25.write_bytes(gzip.compress(json.dumps(before_goods).encode()))
+            restored25 = Path(temporary) / 'before-goods'
+            backup.restore(archive25, restored25)
+            revision = Path(temporary) / 'contract/REVISION'
+            # The deploy backs up the still-running previous server's database with the new tools before cutover.
+            self.assertEqual(backup.export(restored25 / 'game.db', restored25 / 'levels.sqlite', Path(temporary) / 'reexport25.gz', revision, revision, revision)['schema'], 25)
+            subprocess.run([os.environ['OPENROTMG_BACKUP_BINARY'], '--backup-load', str(restored25 / 'game.db'), str(root / 'data')], check=True)
+            migrated25 = backup.snapshot(restored25 / 'game.db', backup.RELOADED_GAME)
+            self.assertEqual(migrated25.pop('trade_goods'), [])
+            self.assertEqual(migrated25, before_goods['game'])
+            for field, invalid in [('trade', 'f' * 32), ('traded_at', 0), ('goods', '[[2594]]')]:
+                malformed = deepcopy(bundle)
+                malformed['game']['trade_goods'][0][field] = invalid
+                with self.subTest(trade_goods=field), self.assertRaisesRegex(ValueError, 'trade goods'):
+                    backup.validate(malformed)
             changed_data = Path(temporary) / 'changed-data'
             shutil.copytree(root / 'data', changed_data)
             with open(changed_data / 'game/123.5.1/strings.xml', 'a') as strings:

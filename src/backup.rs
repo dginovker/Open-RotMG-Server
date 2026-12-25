@@ -377,7 +377,8 @@ pub async fn run(args: &[String]) -> Result<bool> {
                     let peer: (i32, i32) = rusqlite::Connection::open(directory.join("game.db"))?.query_row(
                         "SELECT account,id FROM characters WHERE account<>?1 AND alive=1 ORDER BY id LIMIT 1",
                         [account.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-                    let peer = store.load(peer.0, peer.1).await?;
+                    let mut peer = store.load(peer.0, peer.1).await?;
+                    peer.items[11] = std::mem::replace(&mut character.items[4], -1);
                     let writes = [&peer, &character]
                         .map(|ch| store::InventoryWrite {
                             id: ch.id,

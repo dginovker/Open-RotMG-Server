@@ -586,6 +586,9 @@ impl World {
         );
         Ok(())
     }
+    fn trade_accounts(&self, players: [i32; 2]) -> [i32; 2] {
+        players.map(|id| self.players[&id].character.account)
+    }
     fn tradeable(&self, id: i32, slot: usize) -> Result<bool> {
         let item = self.players[&id].character.items[slot];
         Ok(slot >= 4 && item >= 0 && !self.content.get(u16::try_from(item)?)?.soulbound)
@@ -662,7 +665,7 @@ impl World {
             for (mine, body) in starts {
                 send(&self.players[&mine], 67, body);
             }
-            tracing::info!(player = id, partner = target, "native trade started");
+            tracing::info!(player = id, partner = target, accounts = ?self.trade_accounts(players), "native trade started");
         } else {
             self.trade_requests.insert(id, (target, self.now + 20_000));
             let mut out = Writer::new();
@@ -674,6 +677,7 @@ impl World {
             tracing::info!(
                 player = id,
                 partner = target,
+                accounts = ?self.trade_accounts([id, target]),
                 "reciprocal trade request sent"
             );
         }
@@ -686,7 +690,7 @@ impl World {
             return false;
         };
         if self.trades[&key].settlement == Settlement::Committing {
-            tracing::info!(player=id,%reason,"trade cancellation deferred until atomic commit finishes");
+            tracing::info!(player=id,accounts=?self.trade_accounts(self.trades[&key].players),%reason,"trade cancellation deferred until atomic commit finishes");
             return false;
         }
         let trade = self.trades.remove(&key).unwrap();
@@ -696,7 +700,7 @@ impl World {
             out.i32(1).utf("Trade canceled!");
             send(&self.players[&player], 12, out.0);
         }
-        tracing::info!(players=?trade.players,%reason,"trade cancelled without inventory mutation");
+        tracing::info!(players=?trade.players,accounts=?self.trade_accounts(trade.players),%reason,"trade cancelled without inventory mutation");
         true
     }
     pub fn change_trade(&mut self, id: i32, values: [bool; 12]) -> Result<()> {
@@ -968,12 +972,24 @@ impl World {
             });
             tracing::info!(?pair, players=?trade.players, ?goods, "autonomous market exchange committed");
         }
-        tracing::info!(players=?trade.players,revisions=?revisions,"two-owner inventory exchange committed");
+        tracing::info!(players=?trade.players,accounts=?self.trade_accounts(trade.players),revisions=?revisions,"two-owner inventory exchange committed");
         Ok(())
     }
     pub(super) fn trade_step(&mut self) {
-        self.trade_requests
-            .retain(|_, (_, expires)| *expires > self.now);
+        let (players, now) = (&self.players, self.now);
+        self.trade_requests.retain(|player, (partner, expires)| {
+            let pending = *expires > now;
+            if !pending {
+                let accounts = [player, partner].map(|id| players[id].character.account);
+                tracing::info!(
+                    player,
+                    partner,
+                    ?accounts,
+                    "trade request expired unanswered"
+                );
+            }
+            pending
+        });
         let interrupted: Vec<_> = self
             .trades
             .values()
@@ -1536,6 +1552,57 @@ mod community_tests {
                 .unwrap();
             assert_eq!(saved.items, p.character.items);
             assert_eq!(saved.revision, p.character.revision);
+        }
+    }
+
+    #[tokio::test]
+    async fn trade_logs_name_both_accounts_and_unanswered_requests() {
+        let (mut w, store, ids, _) = fixture().await;
+        let log = std::env::temp_dir().join(format!("trade-log-{}", rand::random::<u64>()));
+        let _logs = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(std::sync::Mutex::new(std::fs::File::create(&log).unwrap()))
+                .finish(),
+        );
+        let name = w.players[&ids[1]].character.name.clone();
+        w.request_trade(ids[0], name).unwrap();
+        w.now += 19_999;
+        w.trade_step();
+        assert_eq!(w.trade_requests.len(), 1);
+        w.now += 1;
+        w.trade_step();
+        w.trade_step();
+        start(&mut w, ids);
+        assert!(w.cancel_trade(ids[0], "fixture"));
+        start(&mut w, ids);
+        let empty = [false; 12];
+        let key = w.trade_key(ids[0]).unwrap();
+        w.trades.get_mut(&key).unwrap().ready = w.clock.now();
+        w.accept_trade(ids[0], empty, empty).unwrap();
+        let plan = w.accept_trade(ids[1], empty, empty).unwrap().unwrap();
+        let revisions = store
+            .exchange_trade(plan.transaction.clone(), writes(&plan), None)
+            .await;
+        w.finish_trade(plan, revisions).unwrap();
+        let text = std::fs::read_to_string(&log).unwrap();
+        let [a, b] = ids.map(|id| w.players[&id].character.account);
+        for (message, count) in [
+            ("reciprocal trade request sent", 3),
+            ("trade request expired unanswered", 1),
+            ("native trade started", 2),
+            ("trade cancelled without inventory mutation", 1),
+            ("two-owner inventory exchange committed", 1),
+        ] {
+            let lines: Vec<_> = text.lines().filter(|l| l.contains(message)).collect();
+            assert_eq!(lines.len(), count, "{message}: {text}");
+            assert!(
+                lines
+                    .iter()
+                    .all(|l| l.contains(&format!("accounts=[{a}, {b}]"))
+                        || l.contains(&format!("accounts=[{b}, {a}]"))),
+                "{message}: {text}"
+            );
         }
     }
 

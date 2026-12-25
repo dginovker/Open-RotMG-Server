@@ -736,6 +736,24 @@ pub(super) fn write_progress_row(
     death_awards::save_assists(db, ch, saved.level, assists)?;
     Ok(())
 }
+/// Items `write` removes from the saved inventory; a kind both sides trade counts only its net loss.
+fn goods_given(db: &Connection, write: &InventoryWrite) -> Result<Vec<i32>> {
+    let held: String = db
+        .query_row(
+            "SELECT items FROM characters WHERE id=?1",
+            [write.id],
+            |r| r.get(0),
+        )
+        .with_context(|| format!("trading character {} missing", write.id))?;
+    let mut given: Vec<i32> = serde_json::from_str(&held)?;
+    for item in &write.items {
+        if let Some(kept) = given.iter().position(|held| held == item) {
+            given.remove(kept);
+        }
+    }
+    given.retain(|item| *item != -1);
+    Ok(given)
+}
 impl Store {
     pub fn open(path: &Path, content: &Content) -> Result<Self> {
         let legacy_base = content
@@ -854,7 +872,9 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
         );
         tracing::info!(%journal, synchronous, "account store durability configured");
         let migration = c.transaction()?;
+        // trade_goods keeps user_version 25 so a failed release can restart the previous server on this database.
         migration.execute_batch("CREATE TABLE IF NOT EXISTS trade_transactions(id TEXT PRIMARY KEY,owners TEXT NOT NULL,writes TEXT NOT NULL,revisions TEXT NOT NULL,delivery TEXT,market_key TEXT UNIQUE);
+ CREATE TABLE IF NOT EXISTS trade_goods(trade TEXT PRIMARY KEY REFERENCES trade_transactions(id),traded_at INTEGER NOT NULL CHECK(traded_at>0),goods TEXT NOT NULL CHECK(json_valid(goods)));
  CREATE TABLE IF NOT EXISTS bot_minds(account INTEGER PRIMARY KEY REFERENCES accounts(id),revision INTEGER NOT NULL CHECK(revision>0),mind TEXT NOT NULL CHECK(json_valid(mind)));")?;
         guilds::migrate(&migration, version)?;
         guilds::migrate_names(&migration, version)?;
@@ -1749,6 +1769,7 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
                     return Ok(serde_json::from_str(&revisions)?);
                 }
             }
+            let goods = receipt.is_some().then(|| writes.iter().map(|w| goods_given(&tx, w)).collect::<Result<Vec<_>>>()).transpose()?;
             let mut revisions = Vec::new();
             for write in &writes {
                 let n = tx.execute("UPDATE characters SET items=?4,revision=revision+1 WHERE id=?1 AND account=?2 AND revision=?3 AND alive=1", params![write.id, write.account, write.revision, serde_json::to_string(&write.items)?])?;
@@ -1763,7 +1784,8 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
             if let Some((id,delivery))=receipt {
                 let owners=serde_json::to_string(&writes.iter().map(|w|w.account).collect::<Vec<_>>())?;
                 let market_key=delivery.as_ref().map(|d|format!("{:x}:{}",d.terms.version,d.ordinal));
-                tx.execute("INSERT INTO trade_transactions(id,owners,writes,revisions,delivery,market_key) VALUES(?1,?2,?3,?4,?5,?6)",params![id,owners,raw_writes,serde_json::to_string(&revisions)?,delivery.as_ref().map(serde_json::to_string).transpose()?,market_key])?;
+                tx.execute("INSERT INTO trade_transactions(id,owners,writes,revisions,delivery,market_key) VALUES(?1,?2,?3,?4,?5,?6)",params![&id,owners,raw_writes,serde_json::to_string(&revisions)?,delivery.as_ref().map(serde_json::to_string).transpose()?,market_key])?;
+                tx.execute("INSERT INTO trade_goods(trade,traded_at,goods) VALUES(?1,unixepoch(),?2)", params![id,serde_json::to_string(&goods)?])?;
             }
             world_events::finish_operation(&tx, operation.as_ref(), &serde_json::json!({"revision":revisions[0]}))?;
             tx.commit()?;

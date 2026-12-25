@@ -33,8 +33,10 @@ def check(binary, data, directory, revision):
     bundle = backup.export(written / 'game.db', discord, archive, version, version, version)
     if len(bundle['game']['bot_minds']) != 2 or len(bundle['game']['trade_transactions']) != 1:
         raise RuntimeError('Release community payload missing from backup')
-    if bundle['schema'] != 25:
-        raise RuntimeError('Release backup is not schema 25')
+    if bundle['schema'] != 26:
+        raise RuntimeError('Release backup is not schema 26')
+    if [row['goods'] for row in bundle['game']['trade_goods']] != ['[[],[2594]]']:
+        raise RuntimeError('Release traded goods missing from backup')
     if any(not bundle['game'][table] for table in backup.WORLD_TABLES):
         raise RuntimeError('Release world journal fixture missing')
     if not any(row['status'] == 0 for row in bundle['game']['world_events']):
