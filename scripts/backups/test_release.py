@@ -123,13 +123,16 @@ class ReleaseContract(unittest.TestCase):
             archive25.write_bytes(gzip.compress(json.dumps(before_goods).encode()))
             restored25 = Path(temporary) / 'before-goods'
             backup.restore(archive25, restored25)
-            revision = Path(temporary) / 'contract/REVISION'
-            # The deploy backs up the still-running previous server's database with the new tools before cutover.
-            self.assertEqual(backup.export(restored25 / 'game.db', restored25 / 'levels.sqlite', Path(temporary) / 'reexport25.gz', revision, revision, revision)['schema'], 25)
             subprocess.run([os.environ['OPENROTMG_BACKUP_BINARY'], '--backup-load', str(restored25 / 'game.db'), str(root / 'data')], check=True)
             migrated25 = backup.snapshot(restored25 / 'game.db', backup.RELOADED_GAME)
             self.assertEqual(migrated25.pop('trade_goods'), [])
             self.assertEqual(migrated25, before_goods['game'])
+            # The deploy backs up the still-running previous server's database with the new tools before cutover.
+            with closing(sqlite3.connect(restored25 / 'game.db')) as db:
+                db.execute('DROP TABLE trade_goods')
+            revision = Path(temporary) / 'contract/REVISION'
+            previous = backup.export(restored25 / 'game.db', restored25 / 'levels.sqlite', Path(temporary) / 'previous-server.gz', revision, revision, revision)
+            self.assertEqual((previous['schema'], previous['game']), (25, before_goods['game']))
             for field, invalid in [('trade', 'f' * 32), ('traded_at', 0), ('goods', '[[2594]]')]:
                 malformed = deepcopy(bundle)
                 malformed['game']['trade_goods'][0][field] = invalid
