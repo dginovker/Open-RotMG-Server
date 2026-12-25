@@ -1208,3 +1208,35 @@ fn quest_boss_volleys_reach_only_players_within_their_reach() {
     assert_eq!(volleys[1], volleys[0]);
     assert_eq!(volleys[2], 0);
 }
+
+#[test]
+fn a_volley_storm_never_ends_a_bots_session() {
+    let (mut w, id) = movement_tests::fixture(0x18, false);
+    let shrine = w
+        .spawn_entity(0xd56, Pos { x: 12.5, y: 8.5 }, vec![])
+        .unwrap();
+    w.updates(id, true).unwrap();
+    for (controller, survives) in [(Controller::Human, false), (Controller::Autonomous, true)] {
+        let (packets, mut output) = mpsc::channel(crate::bots::OUTPUT_CAPACITY);
+        let (lost, _) = tokio::sync::watch::channel(None);
+        let p = w.players.get_mut(&id).unwrap();
+        p.controller = controller;
+        p.tx = Some(Output { packets, lost });
+        for _ in 0..=crate::bots::OUTPUT_CAPACITY {
+            w.bullets.clear();
+            let shots = (0..3).map(|i| (0, i as f32 / 10.)).collect();
+            for packet in w.emit_enemy_shots(shrine, shots) {
+                w.send_enemy_shot(shrine, packet);
+            }
+            w.players.get_mut(&id).unwrap().shoot_acks.clear();
+        }
+        let ended = w.player_view(-3, id, 0).unwrap().lifecycle.ended();
+        assert_eq!(ended.is_none(), survives, "{ended:?}");
+        send(&w.players[&id], wire::TEXT, vec![]);
+        assert_eq!(
+            output.try_recv().unwrap().id == wire::TEXT,
+            survives,
+            "a bot still hears chat"
+        );
+    }
+}

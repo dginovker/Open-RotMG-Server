@@ -7,6 +7,8 @@ use std::{net::SocketAddr, path::PathBuf};
 pub struct Config {
     #[serde(skip)]
     pub desktop: bool,
+    #[serde(skip)]
+    pub file: Option<PathBuf>,
     pub bind: SocketAddr,
     #[serde(default)]
     pub native: Option<Native>,
@@ -71,6 +73,18 @@ impl Config {
                 0
             },
         )
+    }
+    /// The trader seats `file` asks for now; the rest of the file waits for a restart, so it must fit the running server.
+    pub fn reread_trader_seats(
+        file: &std::path::Path,
+        max_players: usize,
+        bot_population: usize,
+    ) -> Result<usize> {
+        let mut config: Self = serde_json::from_slice(&std::fs::read(file)?)?;
+        (config.max_players, config.bot_population) = (max_players, bot_population);
+        config.shore_bots = true;
+        config.validate(false)?;
+        Ok(config.trader_seats())
     }
     pub fn load(args: &[String]) -> Result<(Self, bool)> {
         let mut file = None;
@@ -161,6 +175,7 @@ impl Config {
             let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             Self {
                 desktop: false,
+                file: None,
                 bind: "127.0.0.1:18923".parse()?,
                 native: None,
                 origin: "http://127.0.0.1:18923".into(),
@@ -210,6 +225,7 @@ impl Config {
             config.bot_llm = enabled;
         }
         config.desktop = desktop;
+        config.file = file.map(PathBuf::from);
         config.test_state |= test_state;
         control |= test_state;
         ensure!(
@@ -320,8 +336,9 @@ impl Config {
             crate::bots::persona_count()
         );
         ensure!(
-            (1..=85).contains(&self.max_players),
-            "max_players must be between 1 and 85"
+            (1..=crate::world::SERVER_PLAYERS).contains(&self.max_players),
+            "max_players must be between 1 and {}",
+            crate::world::SERVER_PLAYERS
         );
         ensure!(
             [&self.data, &self.client, &self.state]
@@ -407,6 +424,15 @@ mod bot_view_tests {
         assert!(config.validate(false).is_err(), "more bots than personas");
         config.bot_traders = None;
         assert_eq!(config.trader_seats(), 0, "no bots, no traders");
+    }
+
+    #[test]
+    fn the_server_total_goes_up_to_128() {
+        let (mut config, _) = Config::load(&[]).unwrap();
+        config.max_players = 128;
+        config.validate(false).unwrap();
+        config.max_players = 129;
+        assert!(config.validate(false).is_err());
     }
 
     #[test]

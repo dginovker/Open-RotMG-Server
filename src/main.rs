@@ -215,6 +215,7 @@ async fn serve(args: Vec<String>, thinking: tokio::runtime::Handle) -> Result<()
         bot_population: config.bot_population,
         bot_veterans: config.bot_veterans,
         bot_traders,
+        config_file: config.file,
         bot_session_seconds: config.bot_session_seconds,
         dialogue,
         society: Arc::default(),

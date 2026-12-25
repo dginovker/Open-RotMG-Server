@@ -1026,7 +1026,7 @@ impl Directory {
         }
         let (account, character) = (p.character.account, p.character.id);
         self.retire_transfer_grants();
-        if destination.is_some() && self.grants.len() >= 64 {
+        if destination.is_some() && self.grants.len() >= SERVER_PLAYERS {
             return Ok(None);
         }
         let (key_time, key, name) = match destination {

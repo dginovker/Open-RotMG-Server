@@ -297,6 +297,10 @@ struct QueuedExperience {
 }
 
 const MAX_QUEUED_INVENTORY_COMMANDS: usize = 8;
+/// The most people and bots one server admits; the load test behind it ran 98 bots.
+pub(crate) const SERVER_PLAYERS: usize = 128;
+/// The 2012 Realm limit. Only the Nexus may hold the whole server.
+pub(crate) const WORLD_PLAYERS: usize = 85;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum InventoryCommand {
@@ -1666,7 +1670,11 @@ impl Directory {
             };
             world.safe = safe;
             world.owner = owner;
-            world.max_players = max_players;
+            world.max_players = if template == "nexus" {
+                max_players
+            } else {
+                max_players.min(WORLD_PLAYERS)
+            };
             world.encounter = matches!(template.as_str(), "realm" | "tutorial" | "kitchen")
                 || world
                     .xml_world_template()
@@ -2262,7 +2270,7 @@ impl Directory {
             }
         }
         ensure!(
-            self.grants.len() < 64,
+            self.grants.len() < SERVER_PLAYERS,
             anyhow::anyhow!(CloseReason::Controller).context("transfer grant limit reached")
         );
         let world = self
@@ -2316,7 +2324,7 @@ impl Directory {
         });
         // Queued parties can exceed the live-grant bound; ordinary transfers must not starve them.
         ensure!(
-            reserved || self.grants.len() + self.endgame.forced.len() < 64,
+            reserved || self.grants.len() + self.endgame.forced.len() < SERVER_PLAYERS,
             controller("transfer grant capacity reserved for collective departures")
         );
         let name = world.name.clone();
@@ -3240,6 +3248,10 @@ impl Handle {
 }
 pub(crate) fn send(p: &Player, id: u8, body: Vec<u8>) {
     spectator::publish(p, id, &body);
+    // Live, Dec 25 2026: enemy volleys nobody reads filled bot queues and ended one bot session every five minutes.
+    if p.controller == Controller::Autonomous && crate::bots::UNREAD_PACKETS.contains(&id) {
+        return;
+    }
     let packet_bytes = body.len();
     if let Some(tx) = &p.tx {
         let result = tx.packets.try_send(Packet { id, body });
@@ -3461,7 +3473,7 @@ impl World {
             safe: false,
             owner: None,
             return_route: None,
-            max_players: 85,
+            max_players: WORLD_PLAYERS,
             admissions: BTreeMap::new(),
             encounter: false,
             population: vec![],

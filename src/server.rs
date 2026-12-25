@@ -50,11 +50,6 @@ pub use lifecycle::Owner;
 use lifecycle::{CloseReason, Stage};
 impl App {
     fn server_usage(&self) -> Result<f64> {
-        ensure!(
-            (1..=85).contains(&self.max_players),
-            "invalid server capacity: {}",
-            self.max_players
-        );
         // Admission includes claims before avatars exist and retains them through failed saves.
         let occupied = self
             .owners
@@ -130,6 +125,8 @@ pub struct App {
     pub bot_population: usize,
     pub bot_veterans: usize,
     pub bot_traders: usize,
+    /// Read again while running, for the number of trader seats only.
+    pub config_file: Option<PathBuf>,
     pub bot_session_seconds: [u64; 2],
     pub dialogue: Option<Arc<crate::bots::dialogue::Service>>,
     pub society: Arc<Mutex<crate::bots::adventures::Society>>,

@@ -3039,6 +3039,16 @@ use movement::Grid;
 
 pub(crate) mod runtime;
 pub(crate) const OUTPUT_CAPACITY: usize = 512;
+/// Bots see terrain, shots, blasts and damage in their view: UPDATE, SHOOT, ALLYSHOOT, SHOOT2, DAMAGE, AOE and PLAY_SOUND.
+pub(crate) const UNREAD_PACKETS: [u8; 7] = [
+    wire::UPDATE,
+    19,
+    13,
+    74,
+    wire::DAMAGE,
+    wire::AOE,
+    wire::PLAY_SOUND,
+];
 pub use runtime::start;
 pub fn persona_count() -> usize {
     persona::PERSONAS.len()

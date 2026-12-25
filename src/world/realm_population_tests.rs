@@ -545,6 +545,15 @@ async fn same_realm_claimants_keep_last_empty_spare_without_idle_retire_regrow_c
         .unwrap();
 }
 
+#[test]
+fn only_the_nexus_holds_a_whole_server_above_the_2012_realm_limit() {
+    let d = directory(SERVER_PLAYERS);
+    assert_eq!(d.worlds[&-2].max_players, SERVER_PLAYERS);
+    for id in [-1, -3] {
+        assert_eq!(d.worlds[&id].max_players, 85);
+    }
+}
+
 #[tokio::test]
 async fn coupled_global_72_claims_and_realm_72_hard_admission_remain_unchanged() {
     let app = population_app().await;

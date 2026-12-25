@@ -98,7 +98,7 @@ impl TerminalPayload {
         ensure!(
             actions.instance.len() == 32
                 && actions.actor == self.defeat.actor
-                && actions.progress.len() <= 85,
+                && actions.progress.len() <= crate::world::WORLD_PLAYERS,
             "terminal actions scope/bounds changed"
         );
         ensure!(

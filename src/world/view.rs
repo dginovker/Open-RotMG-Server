@@ -164,7 +164,19 @@ pub enum OutputState {
     #[default]
     Detached,
     Live,
-    Lost,
+    Lost(&'static str),
+}
+impl Lifecycle {
+    /// Why this session can no longer be played, if it cannot.
+    pub(crate) fn ended(&self) -> Option<&'static str> {
+        match self.output {
+            OutputState::Detached => Some("output detached"),
+            OutputState::Lost(cause) => Some(cause),
+            OutputState::Live if self.departing => Some("departing"),
+            OutputState::Live if self.quarantined => Some("quarantined after a failed save"),
+            OutputState::Live => None,
+        }
+    }
 }
 #[derive(Clone, Serialize)]
 pub struct Tile {
@@ -501,10 +513,11 @@ impl World {
                 quarantined: p.persistence_failure.is_some(),
                 output: match &p.tx {
                     None => OutputState::Detached,
-                    Some(tx) if tx.lost.borrow().is_some() || tx.packets.is_closed() => {
-                        OutputState::Lost
-                    }
-                    Some(_) => OutputState::Live,
+                    Some(tx) => match *tx.lost.borrow() {
+                        Some(cause) => OutputState::Lost(cause),
+                        None if tx.packets.is_closed() => OutputState::Lost("output_queue_closed"),
+                        None => OutputState::Live,
+                    },
                 },
             },
             tiles,

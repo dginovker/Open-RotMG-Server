@@ -604,6 +604,7 @@ fn yielders(
     missing: usize,
     online: &BTreeMap<&'static str, i32>,
     traders: &Traders,
+    seats: usize,
     yielding: &BTreeSet<i32>,
 ) -> Vec<i32> {
     // Yielding bots still hold their claim until they leave from Nexus; ask only for the remainder.
@@ -619,8 +620,10 @@ fn yielders(
         .values()
         .map(|(account, _)| *account)
         .filter(staying)
-        .take(deficit(missing))
         .collect();
+    // Seats cut in the config file empty here too, also when no slot is short.
+    let surplus = asked.len().saturating_sub(seats);
+    asked.truncate(deficit(missing).max(surplus));
     let rest = deficit(0).saturating_sub(asked.len());
     asked.extend(online.values().copied().filter(staying).take(rest));
     asked
@@ -641,6 +644,7 @@ fn yield_capacity(app: &App, online: &BTreeMap<&'static str, i32>, traders: &Tra
         missing,
         online,
         traders,
+        app.bot_traders,
         &society.yielding,
     );
     if accounts.is_empty() {
@@ -651,14 +655,13 @@ fn yield_capacity(app: &App, online: &BTreeMap<&'static str, i32>, traders: &Tra
         capacity = app.max_players,
         headroom = HUMAN_HEADROOM,
         missing,
+        traders = traders.seated.len(),
+        seats = app.bot_traders,
         yielding = accounts.len(),
-        "bots yielding capacity to human logins"
+        "bots yielding capacity to human logins or cut trader seats"
     );
     for account in accounts {
-        tracing::info!(
-            account,
-            "inhabitant session ending early to free a human login slot"
-        );
+        tracing::info!(account, "inhabitant session ending early to free a slot");
         society.yielding.insert(account);
     }
 }
@@ -675,6 +678,23 @@ pub(super) fn session_due(app: &App, until: Option<Instant>, account: i32) -> bo
     })
 }
 
+fn reread_trader_seats(app: &mut App) {
+    let Some(file) = &app.config_file else {
+        return;
+    };
+    let old = app.bot_traders;
+    match crate::config::Config::reread_trader_seats(file, app.max_players, app.bot_population) {
+        Ok(new) if new == old => {}
+        Ok(new) => {
+            tracing::info!(old, new, file = %file.display(), "trader seats changed");
+            app.bot_traders = new;
+        }
+        Err(error) => {
+            tracing::error!(kept = old, file = %file.display(), error = %format_args!("{error:#}"), "trader seats not reread: invalid config file");
+        }
+    }
+}
+
 pub(super) async fn start(app: &App) -> Result<()> {
     tracing::info!(
         population = app.bot_population,
@@ -683,7 +703,8 @@ pub(super) async fn start(app: &App) -> Result<()> {
         capacity = app.max_players,
         "bot population configured"
     );
-    let (done, mut departed) = mpsc::channel((app.bot_population + app.bot_traders).max(1));
+    // Trader seats can grow while running, so there is room for every inhabitant to depart at once.
+    let (done, mut departed) = mpsc::channel(persona::PERSONAS.len() + persona::GUESTS.len());
     let mut online = BTreeMap::new();
     let mut veterans = Veterans::new();
     let mut traders = Traders::default();
@@ -698,7 +719,7 @@ pub(super) async fn start(app: &App) -> Result<()> {
         &mut resting,
     )
     .await?;
-    let app = app.clone();
+    let mut app = app.clone();
     let mut shutdown = app.shutdown.subscribe();
     let supervisor = app.world.supervisor.clone();
     supervisor.spawn_finite_on(
@@ -714,6 +735,7 @@ pub(super) async fn start(app: &App) -> Result<()> {
                 if *shutdown.borrow() {
                     return Ok(());
                 }
+                reread_trader_seats(&mut app);
                 maintain(
                     &app,
                     &done,
