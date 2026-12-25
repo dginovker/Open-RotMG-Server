@@ -575,6 +575,14 @@ async fn enter_admitted(
     }
     brain.mind.market.name = own_name;
     brain.mind.market.trader = profile.role == persona::Role::Trader;
+    brain.mind.market.remember_vault(
+        app.store
+            .vaults(view.session.account)
+            .await?
+            .into_iter()
+            .flat_map(|v| v.items)
+            .collect(),
+    );
     brain.mind.market.observe(&view);
     if let Some(b) = &brain.mind.market.bargain {
         let receipts = app

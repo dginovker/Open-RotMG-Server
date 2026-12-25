@@ -1778,7 +1778,7 @@ pub(crate) fn pays(c: &Content, want: &Goods, items: &[i32], offer: &[bool; 12])
 fn single_payment(c: &Content, items: &[i32], offer: &[bool; 12]) -> Option<Goods> {
     let paid: Vec<i32> = (0..12).filter(|i| offer[*i]).map(|i| items[i]).collect();
     let kind = *paid.first()?;
-    (money(c, kind) && paid.iter().all(|k| *k == kind)).then_some(Goods {
+    (kind > 65_535 && money(c, kind) && paid.iter().all(|k| *k == kind)).then_some(Goods {
         kind,
         quantity: paid.len() as u8,
     })
