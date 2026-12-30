@@ -37,9 +37,12 @@ def main():
     p.add_argument('--db', type=Path, help='starting accounts for every side')
     for name, value in dict(population=80, veterans=5, traders=10, realms=2).items():
         p.add_argument('--' + name, type=int, default=value)
+    p.add_argument('--real-before', action='store_true', help='run the before side in real time from now on, and simulate after from the same moment')
     a = p.parse_args()
     if len(a.build) not in (2, 4):
         p.error('give BINARY DATA for one or two sides')
+    if a.real_before:
+        a.start = int(time.time())
     if a.db and not a.start:
         p.error('--db needs --start, a time shortly after those accounts were last saved: cooldowns and plans in them have dates')
     a.start = a.start or 1798653600
@@ -59,9 +62,11 @@ def main():
         if a.db:
             subprocess.run(['cp', '--no-preserve=mode', a.db.resolve(strict=True), d / 'state/game.db'], check=True)
             (d / 'state/game.db').chmod(0o600)
+        real = a.real_before and side == 'before'
+        clock = ['timeout', '--preserve-status', str(a.minutes * 60)] if real else [
+            'setarch', '-R', 'env', f'LD_PRELOAD={library}', f'SIM_SEED={a.seed}', f'SIM_EPOCH={a.start}', f'SIM_SECONDS={a.minutes * 60}']
         servers[side] = subprocess.Popen(
-            ['setarch', '-R', 'env', f'LD_PRELOAD={library}', f'SIM_SEED={a.seed}', f'SIM_EPOCH={a.start}', f'SIM_SECONDS={a.minutes * 60}',
-             Path(a.build[2 * i]).resolve(strict=True), '--config', 'config.json'],
+            [*clock, Path(a.build[2 * i]).resolve(strict=True), '--config', 'config.json'],
             cwd=d, stdout=(d / 'server.log').open('w'), stderr=(d / 'server.err').open('w'))
     failed, running, told = False, dict(servers), started
     while running:
@@ -89,7 +94,7 @@ def minutes(log, start):
 def report(a, side, name, status, used, wall):
     d, cpu = a.results.resolve() / side, used.ru_utime + used.ru_stime
     messages = [line for line in (d / 'server.err').read_text().splitlines() if line.startswith('sim-clock:')]
-    failed = status != 0 or messages[-1:] != ['sim-clock: end']
+    failed = status != 0 or messages[-1:] != ['sim-clock: end'] and not (a.real_before and side == 'before')
     print(f'{side} {name}: {"FAILED, " if failed else ""}{a.minutes} simulated minutes in {wall / 60:.1f} real ({a.minutes * 60 / wall:.2f}x), '
           f'{cpu / 60:.1f} cpu minutes, {used.ru_maxrss / 1024:.0f} MB, log {digest(d / "server.log")}', flush=True)
     if failed:
