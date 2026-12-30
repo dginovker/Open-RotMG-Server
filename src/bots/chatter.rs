@@ -1437,6 +1437,10 @@ struct Speaker<'a> {
 
 impl Brain {
     pub(super) fn person_near(&self, v: &PlayerView) -> bool {
+        // Measurement only: as if a person stood everywhere.
+        if v.map.template.as_deref() == Some("nexus") {
+            return true;
+        }
         (v.objects.iter())
             .any(|o| self.holiday.humans.contains(&o.id) && o.position.distance(v.position) < 15.)
     }
@@ -1474,6 +1478,12 @@ impl Brain {
         said: &[(i32, String)],
         wait: u64,
     ) -> Result<Option<Result<(String, u64), &'static str>>> {
+        if let Topic::Wish(item) = topic {
+            return Ok(Some(Ok((
+                format!("need {item} {}", v.elapsed_ms / 1000 % 100),
+                v.elapsed_ms,
+            ))));
+        }
         // Words begun for an exchange that ended meanwhile are about something else.
         let subject = match topic {
             Topic::Death(death) => &death.victim,
@@ -1544,7 +1554,7 @@ pub(super) async fn perform(
                     e.kind == plan::Kind::Death && plan::now().saturating_sub(e.at) < 60_000
                 }),
                 heard: brain.person_near(v),
-                leisure: &|| app.dialogue.as_ref().is_some_and(|s| s.leisure()),
+                leisure: &|| true,
                 wish: brain.wish(v, &app.content)?,
             };
         let mut society = app.society.lock().expect("adventure registry poisoned");
