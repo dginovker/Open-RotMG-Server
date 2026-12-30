@@ -2770,3 +2770,41 @@ fn a_seated_trader_stays_in_the_nexus_and_changes_an_offer_nobody_takes() {
     });
     assert!(left, "an adventurer takes the same Realm portal");
 }
+
+#[test]
+fn an_empty_belt_makes_a_health_potion_worth_a_detour() {
+    // Holding one, or with a monster close by, the bag waits.
+    for (held, danger, taken) in [(-1, false, true), (0xa22, false, false), (-1, true, false)] {
+        let (c, mut v) = fixture();
+        v.character.items[4] = held;
+        let mut object = |id, kind: u16, x, y, contents| {
+            let hp = c.objects[&kind].hp;
+            v.objects.push(VisibleObject {
+                id,
+                account: None,
+                kind,
+                name: String::new(),
+                position: Pos { x, y },
+                hp,
+                max_hp: hp,
+                level: None,
+                equipped: vec![],
+                contents,
+                blocks: false,
+                usable: false,
+                condition_mask: Some(0),
+            });
+        };
+        object(9, 0x500, 18.5, 10.5, vec![0xa22]);
+        if danger {
+            object(3, 0x617, 10.5, 14.5, vec![]);
+        }
+        let mut brain = Brain::new(ARCHETYPES[1], &v);
+        let goal = adventure(&mut brain, &v, &c).goal;
+        assert_eq!(
+            goal == Goal::Loot(9),
+            taken,
+            "held {held} danger {danger}: {goal:?}"
+        );
+    }
+}
