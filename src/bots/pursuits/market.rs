@@ -153,6 +153,12 @@ pub(crate) struct Market {
     /// What this player said aloud to other bots, and to whom.
     #[serde(skip)]
     told: Unsaved<VecDeque<(i32, String)>>,
+    /// The last exchange that went through, and when.
+    #[serde(skip)]
+    pub(in crate::bots) sold: Unsaved<Option<([Goods; 2], u64)>>,
+    /// Someone just shouted better terms for the same goods, in words for the model.
+    #[serde(skip)]
+    pub(in crate::bots) regret: Option<String>,
     /// The person who last offered something here, and when.
     #[serde(skip)]
     offered: Unsaved<Option<(String, u64)>>,
@@ -987,6 +993,27 @@ impl Market {
         self.trade = None;
     }
 
+    fn regret(&mut self, ad: &Advertisement, name: &str, c: &Content, now: u64) -> Result<()> {
+        let recent = |(_, at): &&([Goods; 2], u64)| now < at + 15 * 60_000;
+        let Some(([gave, got], _)) = self.sold.0.as_ref().filter(recent) else {
+            return Ok(());
+        };
+        let Advertisement::Quote([give, want]) = ad else {
+            return Ok(());
+        };
+        let per = |a: &Goods, b: &Goods| u32::from(a.quantity) * u32::from(b.quantity);
+        if (give.kind, want.kind) == (got.kind, gave.kind) && per(give, gave) > per(got, want) {
+            self.regret = Some(format!(
+                "A moment ago you traded away {} for {}. Now {name} shouts to everyone that they give {} for {}.",
+                goods_text(gave, c)?,
+                goods_text(got, c)?,
+                goods_text(give, c)?,
+                goods_text(want, c)?
+            ));
+            self.sold.0 = None;
+        }
+        Ok(())
+    }
     pub(in crate::bots) fn receive(
         &mut self,
         packet: &Packet,
@@ -1141,6 +1168,9 @@ impl Market {
         });
         if ad.is_none() && price.is_none() && offers.is_empty() {
             return Ok(false);
+        }
+        if let Some(ad) = ad.as_ref().filter(|_| channel == Channel::Local) {
+            self.regret(ad, &name, c, v.elapsed_ms)?;
         }
         if v.map.template.as_deref() != Some("nexus")
             || peer

@@ -780,3 +780,22 @@ fn nobody_else_steps_in_while_someone_repeats_an_offer() {
         assert_eq!(told(&crowd)[1], None, "after {repeat} repeats");
     }
 }
+
+#[test]
+fn a_better_price_shouted_after_a_trade_is_regretted_once() {
+    for (ad, regrets) in [
+        ("buying dhide for 2 spd", true),
+        ("buying dhide for 1 spd", false),
+        ("buying dhide", false),
+        ("selling dhide 1 spd", false),
+    ] {
+        let (c, v, mut market) = trader(12, 1., DHIDE, -1);
+        let [dhide, speed] = [DHIDE, SPEED].map(|kind| Goods { kind, quantity: 1 });
+        market.sold.0 = Some(([dhide, speed], v.elapsed_ms));
+        for again in [false, true] {
+            market.receive(&peer_said(ad), &v, &c, None).unwrap();
+            let told = market.regret.take();
+            assert_eq!(told.is_some(), regrets && !again, "{ad}: {told:?}");
+        }
+    }
+}

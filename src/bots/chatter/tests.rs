@@ -162,6 +162,10 @@ struct Crowd {
     /// Whether a person is near, and the model has time for small talk.
     heard: bool,
     leisure: bool,
+    /// What the first bot regrets, whom it is out with and what it remembers of the second.
+    regret: Option<String>,
+    company: Option<String>,
+    memory: Option<String>,
     /// Who was asked for words about whose news.
     news: Vec<(i32, i32, String)>,
 }
@@ -188,6 +192,9 @@ impl Crowd {
             asked: 0,
             heard: true,
             leisure: true,
+            regret: None,
+            company: None,
+            memory: None,
             news: Vec::new(),
         };
         crowd.tick();
@@ -220,7 +227,11 @@ impl Crowd {
                     v.objects.push(peer);
                 }
             }
+            let first = v.session.account == 1;
             let me = Speaker {
+                regret: self.regret.take_if(|_| first),
+                company: &|name| self.company.as_deref() == Some(name),
+                memory: &|account| self.memory.clone().filter(|_| first && account == 2),
                 name: Value::Word(format!("bot{}", v.session.account)),
                 talkativeness: self.talkativeness,
                 bond: &|_| self.bond,
@@ -1030,8 +1041,57 @@ fn only_the_teller_knows_more_than_what_was_said() {
         request.payload["scene"]["messages"].to_string()
     };
     let own = asked(v.session.account, &[]);
-    assert!(own.contains(&told) && own.contains("You just came back to the Nexus"));
+    assert!(own.contains(&told) && own.contains("You stand in the Nexus"));
     let other = asked(2, &[(2, "pit ez".into())]);
     assert!(other.contains("Biceps: pit ez") && other.contains("You don't know Biceps"));
     assert!(!other.contains(&told), "{other}");
+}
+
+#[test]
+fn a_bad_deal_a_lost_partner_a_known_face_and_a_nearly_full_stat_are_news() {
+    type Happen = fn(&mut Crowd);
+    let cases: [(&str, Happen); 4] = [
+        ("You traded too cheap.", |crowd| {
+            crowd.travel("nexus", -2);
+            crowd.regret = Some("You traded too cheap.".into());
+            crowd.tick();
+        }),
+        (
+            "Kadabu died while you two were out together, killed by Medusa.",
+            |crowd| {
+                crowd.travel("realm", 1);
+                crowd.company = Some("Kadabu".into());
+                crowd.death(20, false, [-1; 4]);
+                crowd.tick();
+            },
+        ),
+        (
+            "Bot2 is standing here, whom you met before. You remember, with \"u\" for Bot2: u healed me.",
+            |crowd| {
+                crowd.memory = Some("u healed me".into());
+                crowd.travel("nexus", -2);
+            },
+        ),
+        ("You just drank a potion of def. 2 more", |crowd| {
+            crowd.travel("realm", 1);
+            let cap = crowd.c.classes[&crowd.views[0].character.class].caps[3];
+            let ch = &mut crowd.views[0].character;
+            (ch.level, ch.items[4], ch.base_stats[3]) = (20, 0xa22, cap - 3);
+            crowd.tick();
+            let ch = &mut crowd.views[0].character;
+            (ch.items[4], ch.base_stats[3]) = (-1, cap - 2);
+            crowd.tick();
+        }),
+    ];
+    for (expected, happen) in cases {
+        let mut crowd = Crowd::new(2);
+        happen(&mut crowd);
+        let news = crowd.stage.watches[&1].news.as_ref();
+        let told = news.map(|(_, fact)| fact.told.as_str());
+        assert!(
+            told.is_some_and(|t| t.starts_with(expected)),
+            "{told:?}, not {expected}"
+        );
+        assert!(crowd.stage.watches[&2].news.is_none());
+    }
 }

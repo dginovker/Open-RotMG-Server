@@ -347,6 +347,9 @@ impl Market {
             return Ok(());
         }
         self.pending_trade = None;
+        if let Some(terms) = &p.contact.quote {
+            self.sold.0 = Some((terms.clone(), v.elapsed_ms));
+        }
         self.settled();
         tracing::info!(
             account = v.session.account,

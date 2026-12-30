@@ -381,6 +381,7 @@ enum Proof {
     Visible(i32),
     Gone(u16),
     Worn(i32, i32),
+    Beside(i32),
     Death(String),
 }
 #[derive(Clone, Debug)]
@@ -474,6 +475,20 @@ impl Fact {
                 };
                 let told = format!("You found a {} and still carry it.", item.name);
                 Some(Self::news(Proof::Holds(kind), stir, told))
+            }
+            Trigger::Drank => {
+                let left = number(&self.values, Blank::DrankLeft);
+                let stat = &self.values[&Blank::Drank];
+                let told = match left {
+                    0 => format!(
+                        "You just drank your last potion of {stat}: that stat is maxed now."
+                    ),
+                    1..=4 => format!(
+                        "You just drank a potion of {stat}. {left} more and that stat is maxed."
+                    ),
+                    _ => return None,
+                };
+                Some(Self::news(Proof::Standing, 0.5, told))
             }
             _ => None,
         }
@@ -599,6 +614,8 @@ struct Watch {
     /// What happened and when, kept until the bot is calm enough to talk.
     recent: Vec<(u64, Fact)>,
     small_talk: u64,
+    /// When it last noticed whom it knows in the Nexus.
+    met: BTreeMap<i32, u64>,
 }
 impl Watch {
     fn new(v: &PlayerView, c: &Content) -> Self {
@@ -636,6 +653,7 @@ impl Watch {
             news: None,
             recent: Vec::new(),
             small_talk: v.elapsed_ms + 60_000 + v.session.account as u64 % 60 * 1000,
+            met: BTreeMap::new(),
         }
     }
     fn full(items: &[i32]) -> bool {
@@ -645,7 +663,10 @@ impl Watch {
     fn advance(&mut self, v: &PlayerView, c: &Content, me: &Speaker) -> Result<()> {
         let mut now = Self::new(v, c);
         let mut facts = Vec::new();
+        let mut lost = None;
         let world = self.session.0 == now.session.0;
+        now.met = std::mem::take(&mut self.met);
+        now.met.retain(|_, at| now.at < *at + HOUR_MS);
         if world {
             now.since = self.since;
             now.small_talk = self.small_talk;
@@ -776,6 +797,13 @@ impl Watch {
                 let mut fact = Fact::new(Trigger::Death, Proof::Death(death.victim.clone()), []);
                 fact.stir = death.stir(c);
                 self.recent.push((at, fact));
+                if (me.company)(&death.victim) {
+                    let told = format!(
+                        "{} died while you two were out together, killed by {}.",
+                        death.victim, death.killer
+                    );
+                    lost = Some(Fact::news(Proof::Standing, 0.9, told));
+                }
                 now.death = Some(death);
             } else {
                 now.death = None;
@@ -800,6 +828,29 @@ impl Watch {
             let told = format!("You just finished a {}.", crate::dungeon::DUNGEONS[i].2);
             Fact::news(Proof::Standing, 0.6, told)
         }));
+        retold.extend(lost);
+        if let Some(told) = me.regret.clone() {
+            retold.push(Fact::news(Proof::Standing, 0.9, told));
+        }
+        if nexus {
+            for p in v
+                .objects
+                .iter()
+                .filter(|o| o.hp > 0 && o.position.distance(v.position) < ANSWER_RANGE)
+            {
+                let Some(account) = p.account.filter(|a| now.met.insert(*a, now.at).is_none())
+                else {
+                    continue;
+                };
+                retold.extend((me.memory)(account).map(|memory| {
+                    let told = format!(
+                        "{0} is standing here, whom you met before. You remember, with \"u\" for {0}: {memory}.",
+                        p.name
+                    );
+                    Fact::news(Proof::Beside(account), 0.6, told)
+                }));
+            }
+        }
         now.news = (news.into_iter())
             .chain(retold.into_iter().map(|fact| (now.at, fact)))
             .max_by(|(_, a), (_, b)| a.stir.total_cmp(&b.stir));
@@ -1113,6 +1164,9 @@ impl Stage {
                 fact.values.insert(Blank::Other, name);
                 cast.insert(Role::Other, wearer);
             }
+            if let Proof::Beside(account) = fact.proof {
+                cast.insert(Role::Other, account);
+            }
             for scene in self.scenes.iter().filter(|s| s.on == fact.on) {
                 let p = Performance {
                     scene,
@@ -1195,6 +1249,9 @@ impl Stage {
             Proof::Holds(kind) => opener.items.contains(&kind),
             Proof::FullPack => Watch::full(&opener.items),
             Proof::Visible(id) => v.objects.iter().any(|o| o.id == id),
+            Proof::Beside(other) => {
+                account == other || v.objects.iter().any(|o| o.account == Some(other))
+            }
             Proof::Gone(kind) => !v.objects.iter().any(|o| o.kind == kind),
             Proof::Worn(wearer, kind) => self
                 .watches
@@ -1328,6 +1385,12 @@ struct Speaker<'a> {
     heard: bool,
     /// Whether the model has requests to spare for small talk.
     leisure: &'a dyn Fn() -> bool,
+    /// Better terms than it just traded for, in words for the model.
+    regret: Option<String>,
+    /// Whether it is out with whoever has this name.
+    company: &'a dyn Fn(&str) -> bool,
+    /// What it remembers of an account.
+    memory: &'a dyn Fn(i32) -> Option<String>,
 }
 
 impl Brain {
@@ -1398,10 +1461,23 @@ pub(super) async fn perform(
         true if steady(v) && !brain.pressed => Free::Lull,
         _ => Free::No,
     };
+    let regret = brain.mind.market.regret.take();
     let (cue, topic) = {
         let bond = |name: &str| brain.bond_with(name);
+        let company = |name: &str| {
+            brain
+                .outing()
+                .is_some_and(|g| g.members.iter().any(|m| m.name == name))
+        };
+        let memory = |account: i32| {
+            let memories = brain.memories(account, false);
+            (!memories.is_empty()).then(|| memories.join("; "))
+        };
         let me =
             Speaker {
+                regret,
+                company: &company,
+                memory: &memory,
                 name: Value::Word(brain.mind.market.name.to_lowercase()),
                 talkativeness: talkativeness(brain.profile.identity),
                 bond: &bond,

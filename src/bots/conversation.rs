@@ -649,16 +649,16 @@ impl Brain {
             }
             chatter::Topic::News { teller, told } if *teller == v.session.account => {
                 facts += &format!(
-                    "You are back in the Nexus, where people stand around between runs. {told} That is all there is to tell.\n\
+                    "You are in the Nexus, where people stand around between runs. {told} That is all there is to tell.\n\
                      Say to everyone, in one to five words, what you would mumble about it while doing something else. No greeting, no advice.\n"
                 );
-                (told, "(You just came back to the Nexus.)".into(), None)
+                (told, "(You stand in the Nexus.)".into(), None)
             }
             chatter::Topic::News { teller, told } => {
                 let name = v.player_markers.iter().find(|m| m.account == *teller);
                 let name = name.context("teller left the Nexus")?.name.as_str();
                 facts += &format!(
-                    "You are in the Nexus. {name} just came back from a run and says something about it.\n"
+                    "You are in the Nexus. {name} says something about what happened to them.\n"
                 );
                 (told, String::new(), Some(name))
             }
