@@ -3100,6 +3100,18 @@ fn a_realms_last_heroes_are_set_off_for_at_once_but_attacked_together() {
 }
 
 #[test]
+fn the_ghost_ship_is_taken_on_only_as_one_of_a_realms_last_heroes() {
+    let (c, mut v) = hero_fixture(0xe37, Pos { x: 10.5, y: 90.5 });
+    v.player_markers = vec![marker(9, Pos { x: 10.5, y: 82.5 })];
+    for (left, goes) in [(10, true), (11, false)] {
+        v.map.heroes_left = Some(left);
+        let mut brain = Brain::new(ARCHETYPES[1], &v);
+        let goal = brain.decide(&v, &c).unwrap().goal;
+        assert_eq!(goal == Goal::Hunt(2), goes, "{left} left: {goal:?}");
+    }
+}
+
+#[test]
 fn a_ghost_kings_master_is_shot_while_the_king_cannot_be_hurt() {
     let (c, mut v) = hero_fixture(0x928, Pos { x: 10.5, y: 14.5 });
     v.player_markers.clear();

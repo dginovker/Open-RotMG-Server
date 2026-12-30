@@ -26,8 +26,10 @@ const GHOST_SHIP: u16 = 0xe37;
 
 /// How many it takes, from fights of geared bots in a simulated Realm. Live: lone bots circled Pentaracts for an hour,
 /// whose towers grow back unless all five fall within 15 seconds.
-fn party(kind: u16) -> usize {
+fn party(v: &PlayerView, kind: u16) -> usize {
     match kind {
+        // Five geared bots took ten minutes; elsewhere its health keeps them from shooting at it.
+        GHOST_SHIP if progression::dying(v) => 3,
         SKULL_SHRINE | SPHINX | PENTARACT | PENTARACT_TOWER => 4,
         CUBE_GOD => 5,
         HERMIT | LOST_LANDS => 6,
@@ -38,8 +40,8 @@ fn party(kind: u16) -> usize {
 }
 
 /// Wounds stay, so in those fights even one or two got somewhere, and hardly any died.
-fn wears_down(kind: u16) -> bool {
-    matches!(kind, SKULL_SHRINE | CUBE_GOD | SPHINX)
+fn wears_down(v: &PlayerView, kind: u16) -> bool {
+    matches!(kind, SKULL_SHRINE | CUBE_GOD | SPHINX) || kind == GHOST_SHIP && progression::dying(v)
 }
 
 #[derive(Default)]
@@ -67,15 +69,15 @@ impl Brain {
     }
     /// Enough players stand here for this boss, or somebody is fighting it whom one more helps.
     pub(super) fn party_met(&self, v: &PlayerView, boss: &VisibleObject) -> bool {
-        self.arrived(v, boss.position) + 1 >= party(boss.kind)
+        self.arrived(v, boss.position) + 1 >= party(v, boss.kind)
             || self.crowd.markers(v).any(|p| {
-                (wears_down(boss.kind) || self.mind.market.people.contains(&p.id))
+                (wears_down(v, boss.kind) || self.mind.market.people.contains(&p.id))
                     && p.position.distance(boss.position) < FIGHTING
             })
     }
     /// Whoever passes such a boss, or waits for the others, does not start on it alone.
     pub(super) fn leaves_alone(&self, v: &PlayerView, enemy: &VisibleObject) -> bool {
-        party(enemy.kind) > 1
+        party(v, enemy.kind) > 1
             && (self.rally.holding || !self.rally.going)
             && !self.party_met(v, enemy)
     }
@@ -111,10 +113,10 @@ impl Brain {
                     account = v.session.account,
                     boss = boss.kind,
                     there,
-                    starts = wears_down(boss.kind),
+                    starts = wears_down(v, boss.kind),
                     "autonomous boss rush waited in vain"
                 );
-                if wears_down(boss.kind) {
+                if wears_down(v, boss.kind) {
                     (self.rally.waited, self.rally.holding) = (true, false);
                 } else {
                     self.unreachable.insert(boss.id, v.time_ms + ASIDE_MS);
@@ -149,7 +151,7 @@ impl Brain {
         };
         self.rally.going = v.time_ms >= due
             && there < CROWD
-            && (party(boss.kind) <= CROWD || self.party_met(v, boss))
+            && (party(v, boss.kind) <= CROWD || self.party_met(v, boss))
             && events::ready(v, c)
             && !self.promised(v)
             && !self.unreachable.contains_key(&boss.id)

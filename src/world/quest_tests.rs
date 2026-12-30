@@ -171,6 +171,10 @@ fn bots_finish_a_realms_last_heroes_where_others_already_are() {
     w.remove_entity(near);
     w.remove_entity(far);
     assert_eq!(w.quest_target(player), Some(shrine));
+    w.remove_entity(shrine);
+    w.spawn_entity(0x945, Pos { x: 3.5, y: 8.5 }, vec![])
+        .unwrap();
+    assert_eq!(w.quest_target(player), Some(ship), "before other quests");
 }
 
 #[test]
