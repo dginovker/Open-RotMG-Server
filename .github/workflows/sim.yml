@@ -49,8 +49,9 @@ jobs:
           set -euo pipefail
           for build in "$BEFORE" "$AFTER"; do
             name=${build%%=*}
-            [ -d "$name" ] || gh run download "${build#*=}" -R "$GITHUB_REPOSITORY" -n openrotmg -D "$name"
-            mv -n "$name/openrotmg" "$name/openrotmg-$name"; chmod +x "$name/openrotmg-$name"
+            if [ -d "$name" ]; then continue; fi
+            gh run download "${build#*=}" -R "$GITHUB_REPOSITORY" -n openrotmg -D "$name"
+            mv "$name/openrotmg" "$name/openrotmg-$name"; chmod +x "$name/openrotmg-$name"
           done
           mkdir private
           for part in client "$ACCOUNTS"; do openssl enc -d -aes-256-cbc -pbkdf2 -pass env:SIM_KEY -in "inputs/$part.enc" | tar --zstd -x -C private; done
