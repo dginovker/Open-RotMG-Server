@@ -1340,6 +1340,8 @@ pub(super) async fn launch(
                 )
         });
         let mut retired = false;
+        let mut sampled = u64::MAX;
+        let mut armor_seen = BTreeSet::new();
         let mut read_at = std::time::Instant::now();
         let mut result: Result<()> = async {
                 loop {
@@ -1439,6 +1441,12 @@ pub(super) async fn launch(
                         continue;
                     }
                     if !view.lifecycle.alive {
+                        { let me=&view; let within=|d:f32| me.player_markers.iter().filter(|m| m.id!=id && m.position.distance(me.position)<d).count();
+                        let foes=me.objects.iter().filter(|o| o.hp>0 && app.content.objects[&o.kind].enemy && o.position.distance(me.position)<8.).count();
+                        tracing::info!(account, name=name.as_str(), level=me.character.level, class=me.character.class, hp=me.character.hp, max_hp=me.character.stats[0], defense=me.character.stats[3],
+                            potions=me.character.items.iter().skip(4).filter(|k| **k==0xa22).count(), free=me.character.items.iter().skip(4).filter(|k| **k<0).count(), weapon=me.character.items[0],
+                            near=within(12.), around=within(30.), foes, x=me.position.x, y=me.position.y, map=me.map.template.as_deref().unwrap_or(""), world=me.session.world, godlands=bands::in_godlands(me, me.position), minimap=profile.knows_minimap,
+                            activity=%brain.activity, goal=?brain.goal, trip=brain.group.is_some(), call=%brain.calls.last.as_ref().map(|c| c.to_string()).unwrap_or_default(), now=me.elapsed_ms, "soak death"); }
                         app.society.lock().expect("adventure registry poisoned").leave(account);
                         leave_talks(&app, &mut brain, &mut heard, &mut pending, &mut ready_reply, "character died").await;
                         brain.mind.end("character died; old goal and steps invalidated");
@@ -1489,6 +1497,13 @@ pub(super) async fn launch(
                         view.player_markers.iter().filter(|m| !society.inhabitant(m.account)).map(|m| m.id).chain(brain.holiday.humans.iter().copied()).collect()
                     };
                     brain.keep_company(&view);
+                    if view.elapsed_ms/60_000 != sampled { sampled=view.elapsed_ms/60_000; { let me=&view; let within=|d:f32| me.player_markers.iter().filter(|m| m.id!=id && m.position.distance(me.position)<d).count();
+                        let foes=me.objects.iter().filter(|o| o.hp>0 && app.content.objects[&o.kind].enemy && o.position.distance(me.position)<8.).count();
+                        tracing::info!(account, name=name.as_str(), level=me.character.level, class=me.character.class, hp=me.character.hp, max_hp=me.character.stats[0], defense=me.character.stats[3],
+                            potions=me.character.items.iter().skip(4).filter(|k| **k==0xa22).count(), free=me.character.items.iter().skip(4).filter(|k| **k<0).count(), weapon=me.character.items[0],
+                            near=within(12.), around=within(30.), foes, x=me.position.x, y=me.position.y, map=me.map.template.as_deref().unwrap_or(""), world=me.session.world, godlands=bands::in_godlands(me, me.position), minimap=profile.knows_minimap,
+                            activity=%brain.activity, goal=?brain.goal, trip=brain.group.is_some(), call=%brain.calls.last.as_ref().map(|c| c.to_string()).unwrap_or_default(), now=me.elapsed_ms, "soak sample"); }
+                    }
                     brain.meet_guest(&view);
                     brain.holiday.observe(&view, &app.content, persona::seed(brain.profile.identity));
                     while let Some((packet, received_view)) = deferred_market.take().or_else(||output.try_recv().ok().map(|p|(p,view.clone()))) {
@@ -1638,6 +1653,20 @@ pub(super) async fn launch(
                         }
                         continue;
                     };
+                    if view.character.level < 20 && view.character.items[2] < 0 {
+                        let slot = app.content.get(view.character.class)?.slots[2];
+                        for bag in view.objects.iter().filter(|o| app.content.objects[&o.kind].class == "Container") {
+                            let Some(kind) = bag.contents.iter().find(|k| **k >= 0 && app.content.objects[&(**k as u16)].slot_type == slot) else { continue };
+                            let pick = progression::pickup(&view, &app.content, bag, brain.mind.future_class, Some(&brain.mind.market))?.is_some();
+                            let goal = format!("{:?}", decision.goal);
+                            let goal = if decision.goal == Goal::Loot(bag.id) { "THIS".to_owned() } else { goal.split(['(', ' ']).next().unwrap_or_default().to_owned() };
+                            let distance = bag.position.distance(view.position);
+                            let foe = view.objects.iter().filter(|o| o.hp > 0 && app.content.objects[&o.kind].enemy).map(|o| o.position.distance(view.position)).fold(99., f32::min);
+                            if armor_seen.insert((view.session.character, bag.id, goal.clone(), pick, distance as i32 / 3)) {
+                                tracing::info!(account, character=view.session.character, level=view.character.level, bag=bag.id, kind, pick, goal, distance, foe, activity=%brain.activity, map=view.map.template.as_deref().unwrap_or(""), quest=view.quest.is_some(), health=view.character.hp as f32 / view.character.stats[0] as f32, now=view.elapsed_ms, "soak armor in sight");
+                            }
+                        }
+                    }
                     if hold_reply(&app, &brain, &mut ready_reply) { decision.chat = None; }
                     if !hold_comment(&app, &mut brain, &view, &mut ready_reply).await? {
                         answer(&app, &mut brain, &view, &mut ready_reply).await?;
