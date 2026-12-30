@@ -1,0 +1,69 @@
+name: Bot simulation
+run-name: Simulate ${{ inputs.before || 'the clock test' }} ${{ inputs.after }}
+on:
+  workflow_dispatch:
+    inputs:
+      before: {description: 'NAME=RUN, a "Bot test build" run', required: true}
+      after: {description: The same for the other side, required: true}
+      maps: {description: realm_seed of each map, default: '[109, 119]'}
+      seeds: {default: '[1, 2, 3]'}
+      minutes: {default: '62'}
+      accounts: {description: Starting accounts from inputs/, default: aged}
+      start: {description: Unix seconds when the simulation begins, default: '1798568860'}
+      options: {description: More options for run.py, default: --realms 1}
+      env: {description: 'Environment for the server, NAME=VALUE ...', default: ''}
+  push: {branches: [ci/sim]}
+permissions: {contents: read, actions: read}
+jobs:
+  clock:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with: {persist-credentials: false}
+      - run: python3 test_simclock.py
+  simulate:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix: {map: "${{ fromJSON(inputs.maps) }}", seed: "${{ fromJSON(inputs.seeds) }}"}
+    env:
+      BEFORE: ${{ inputs.before }}
+      AFTER: ${{ inputs.after }}
+      MINUTES: ${{ inputs.minutes }}
+      ACCOUNTS: ${{ inputs.accounts }}
+      START: ${{ inputs.start }}
+      OPTIONS: ${{ inputs.options }}
+      SERVER_ENV: ${{ inputs.env }}
+      MAP: ${{ matrix.map }}
+      SEED: ${{ matrix.seed }}
+      SIM_KEY: ${{ secrets.SIM_KEY }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with: {persist-credentials: false}
+      - name: Fetch builds and accounts
+        run: |
+          set -euo pipefail
+          for build in "$BEFORE" "$AFTER"; do
+            name=${build%%=*}
+            [ -d "$name" ] || gh run download "${build#*=}" -R "$GITHUB_REPOSITORY" -n openrotmg -D "$name"
+            mv -n "$name/openrotmg" "$name/openrotmg-$name"; chmod +x "$name/openrotmg-$name"
+          done
+          mkdir private
+          for part in client "$ACCOUNTS"; do openssl enc -d -aes-256-cbc -pbkdf2 -pass env:SIM_KEY -in "inputs/$part.enc" | tar --zstd -x -C private; done
+      - name: Simulate
+        run: |
+          set -euo pipefail
+          b=${BEFORE%%=*} a=${AFTER%%=*}
+          env -u SIM_KEY -u GH_TOKEN $SERVER_ENV python3 -u sim/run.py results "$b/openrotmg-$b" "$b/data" "$a/openrotmg-$a" "$a/data" --client private/client \
+            --db "private/$ACCOUNTS.db" --start "$START" --minutes "$MINUTES" --map "$MAP" --seed "$SEED" $OPTIONS
+          python3 sim/check.py 4 "$MINUTES" results/before=results/after
+      - name: Encrypt results
+        if: always()
+        run: tar --zstd -c --exclude=state results | openssl enc -aes-256-cbc -pbkdf2 -pass env:SIM_KEY -out "results.enc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: {name: "sim-${{ matrix.map }}-${{ matrix.seed }}", path: results.enc, retention-days: 4, if-no-files-found: error}
