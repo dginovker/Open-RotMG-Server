@@ -7948,6 +7948,44 @@ mod prepared_native_transition_tests {
     }
 
     #[tokio::test]
+    async fn soak_door_transfers_a_responder_to_the_called_dungeon() -> Result<()> {
+        for (kind, template) in [
+            (0x70c, "sprite-world"), (0x718, "snake-pit"),
+            (0x71b, "abyss-of-demons"), (0x71a, "undead-lair"),
+        ] {
+            let mut f = Fixture::new().await;
+            let mut caller = f.ch.clone();
+            caller.id += 1;
+            caller.account += 1;
+            caller.name = "Caller".into();
+            let caller = f.d.worlds.get_mut(&-3).unwrap().enter(caller, None)?;
+            let door = f.d.soak_door(caller, kind)?;
+            let world = f.d.worlds.get_mut(&-3).unwrap();
+            world.players.get_mut(&f.player).unwrap().pos = world.entities[&door].pos;
+            let (account, character, to) = f.d.destination(f.player, Some(door))?;
+            assert_eq!(f.d.portals[&door].destination, Some(to));
+            let (time, key, _) = f.d.issue(account, character, to)?;
+            f.d.bind_exit(f.player, Some(door), &key)?;
+            let mut reservation = f.d.reserve_transfer(key.clone())?;
+            f.depart(Some(key.clone())).await;
+            reservation.disarm();
+            let (saved, arrival) = f.d.consume(account, to, time, key.clone())?;
+            assert_eq!(saved, f.ch.id);
+            f.d.admit_transfer(arrival, account, saved, to)?;
+            let entrant = f.d.worlds.get_mut(&to).unwrap().enter_admitted(
+                f.store.load(account, saved).await?, None, None,
+                f.store.presentation(account).await?, f.store.is_legend(account).await?,
+                Some(key.clone()), Controller::Human,
+            )?;
+            f.d.complete_dungeon_entry(&key, entrant)?;
+            assert_eq!(f.d.location(entrant)?, to);
+            assert_eq!(f.d.worlds[&to].players[&entrant].character.id, f.ch.id);
+            assert_eq!(f.d.worlds[&to].xml.template.as_deref(), Some(template));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn prepared_manual_and_unreserved_forced_custody_through_hello_and_load() {
         for forced in [false, true] {
             let mut f = Fixture::new().await;

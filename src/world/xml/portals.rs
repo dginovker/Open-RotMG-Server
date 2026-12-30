@@ -96,6 +96,22 @@ impl World {
     }
 }
 impl Directory {
+    pub(crate) fn soak_door(&mut self, id: i32, kind: u16) -> Result<i32> {
+        let origin = self.location(id)?;
+        let world = self.worlds.get_mut(&origin).context("soak caller's world missing")?;
+        let pos = world.clear_portal_position(world.players[&id].pos)?;
+        world.xml_preflight_publication(kind, pos, &[])?;
+        let door = world.xml_reserve_ids(1)?[0];
+        world.xml_insert_publication(door, kind, pos, &format!("soak-{door}"))?;
+        world.xml_activate_publication(door)?;
+        // A visible portal with no instance looks usable until the first player tries to enter.
+        self.bind_journaled_portal(origin, door)?;
+        let target = self.portals.get(&door).and_then(|p| p.destination)
+            .with_context(|| format!("soak portal {door} ({kind:#x}) has no instance binding"))?;
+        let instance = self.worlds[&target].xml_world_template().and_then(|t| t.instance.as_ref());
+        ensure!(instance.is_some_and(|i| i.entrance == kind), "wrong soak portal destination: {door} -> {target}");
+        Ok(door)
+    }
     pub(in crate::world) fn bind_journaled_portal(&mut self, origin: i32, id: i32) -> Result<()> {
         let w = &self.worlds[&origin];
         let Some(publication) = w.xml.portals.get(&id) else {
