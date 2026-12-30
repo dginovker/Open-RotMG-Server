@@ -1548,7 +1548,7 @@ mod tests {
         society.talk(78, 77, v.elapsed_ms + 1);
         assert_eq!(heard(&mut society, "ur turn joke tell me ok"), 2);
 
-        society.register(77, Default::default());
+        society.register(77, Default::default(), &ARCHETYPES[0]);
         society.talk(78, 77, 0);
         for expected in [
             "(Pip just said to everyone: 100 tiny oryx or 1 huge pirate)\nAnn: lol what",
@@ -1606,6 +1606,7 @@ mod tests {
                     finished: false,
                     guest: None,
                     host: 1,
+                    looks: (0, 0),
                 });
             }
         };
@@ -1703,7 +1704,7 @@ mod tests {
         brain.holiday.humans = [70].into();
         let mut society = adventures::Society::default();
         for bot in [v.session.account, 51] {
-            society.register(bot, Default::default());
+            society.register(bot, Default::default(), &ARCHETYPES[0]);
         }
         let mut answers = |society: &mut adventures::Society| {
             hear(&mut brain, &v, &c, society, (70, "Rue"), "nice hat").is_some()

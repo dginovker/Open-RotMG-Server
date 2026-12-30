@@ -411,6 +411,7 @@ async fn company_never_holds_up_a_dodge_a_potion_or_an_escape() {
                     finished: false,
                     guest: Some(50),
                     host: v.session.account,
+                    looks: (0, 0),
                 });
                 brain.escort(&v);
             }

@@ -11,7 +11,7 @@ pub(super) struct Bands {
     world: Option<i32>,
     regions: BTreeMap<TilePoint, (u8, Pos)>,
     pub limit: u8,
-    /// The most dangerous ground the person this player is out with can take.
+    /// The most dangerous ground whoever this player is out with can take.
     pub guest: Option<u8>,
     /// The dungeon looked for, and where an enemy that can open it was last seen.
     pub seeking: Option<u16>,

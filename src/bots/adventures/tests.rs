@@ -1403,3 +1403,336 @@ fn a_bot_named_from_across_the_realm_hears_that_it_is_asked_along() {
     let partner = ask(Way::Near, "udl", (&c, &v), &mut brain, &mut society);
     assert!(partner.contains("lvl 8, ill wait"), "{partner}");
 }
+
+/// The boss of the Abyss, as an ordinary enemy unless it is the quest.
+fn enemy(v: &mut PlayerView, id: i32, position: Pos) {
+    let mut boss = quest_tests::fixture().1.objects.remove(0);
+    (boss.id, boss.kind, boss.position) = (id, 0x927, position);
+    v.objects.push(boss);
+}
+/// Puts the bot on an outing with Rue, who is a bot too; whoever is first leads.
+fn bots_out(brain: &mut Brain, v: &PlayerView, society: &mut Society, first: i32, second: i32) {
+    society.actors.insert(RUE);
+    brain.holiday.humans.clear();
+    let offer = Offer {
+        from: member(first),
+        to: member(second),
+        purpose: Purpose::Equipment,
+        until: v.elapsed_ms + 60_000,
+        answer_started: false,
+    };
+    society.apply(member(second), Plan::Answer(offer), true, v.elapsed_ms);
+    brain.group = society.group(1, v.elapsed_ms);
+    assert!(brain.escort(v).is_none(), "only people are spoken to");
+}
+
+#[test]
+fn a_bot_follows_the_first_member_who_follows_nobody() {
+    // A Pirate Cave is right there while Rue walks on.
+    let go = |outing: Option<(i32, i32)>, change: &dyn Fn(&mut PlayerView)| {
+        let (c, mut v, mut brain, mut society) = scene();
+        stand(&mut v, Pos { x: 25.5, y: 10.5 });
+        portal(&mut v, 7, 0x717, 10.5);
+        change(&mut v);
+        if let Some((first, second)) = outing {
+            bots_out(&mut brain, &v, &mut society, first, second);
+        }
+        quest_tests::adventure(&mut brain, &v, &c).goal
+    };
+    let calm = |_: &mut PlayerView| {};
+    let trip = Some((RUE, 1));
+    assert_eq!(go(None, &calm), Goal::Portal(7));
+    assert_eq!(go(Some((1, RUE)), &calm), Goal::Portal(7));
+    assert_eq!(go(trip, &calm), Goal::Follow(2));
+    let friend_hurt = |v: &mut PlayerView| v.objects[0].hp = 200;
+    let hurt = |v: &mut PlayerView| v.character.hp = v.character.stats[0] * 7 / 10;
+    let attacked = |v: &mut PlayerView| enemy(v, 6, Pos { x: 13.5, y: 10.5 });
+    for danger in [&friend_hurt as &dyn Fn(&mut PlayerView), &hurt, &attacked] {
+        assert_ne!(go(trip, danger), Goal::Follow(2));
+    }
+}
+
+fn rue_goes_in(v: &mut PlayerView, portal: i32, portal_kind: u16) {
+    v.dungeon_entries
+        .push(crate::world::view::ObservedDungeonEntry {
+            source_world: v.session.world,
+            sequence: 2,
+            entrant: 2,
+            account: RUE,
+            name: "Rue".into(),
+            portal,
+            portal_kind,
+            observed_ms: v.elapsed_ms,
+            expires_ms: v.elapsed_ms + 10_000,
+        });
+}
+#[test]
+fn a_bot_goes_in_where_its_leader_was_seen_to_go_if_it_is_fit_for_it() {
+    for (world, template, kind, level) in [
+        (NEXUS, "nexus", 0x712, 5),
+        (1, "realm", 0x717, 5),
+        (1, "realm", 0x71b, 5),
+        (1, "realm", 0x71b, 20),
+    ] {
+        let (c, mut v, mut brain, mut society) = scene();
+        enter(&mut v, &mut brain, world, template);
+        v.character.level = level;
+        for (id, x) in [(7, 14.5), (8, 30.5)] {
+            portal(&mut v, id, kind, x);
+            v.objects.last_mut().unwrap().name = "NexusPortal.Lich (2/85)".into();
+        }
+        bots_out(&mut brain, &v, &mut society, RUE, 1);
+        stand(&mut v, Pos { x: 30.5, y: 13.5 });
+        let goal = quest_tests::adventure(&mut brain, &v, &c).goal;
+        assert_eq!(goal, Goal::Follow(2));
+        v.player_markers.clear();
+        rue_goes_in(&mut v, 8, kind);
+        let goal = quest_tests::adventure(&mut brain, &v, &c).goal;
+        let fit = kind != 0x71b || level == 20;
+        assert_eq!(
+            goal == Goal::Portal(8),
+            fit,
+            "{kind:x} at {level}: {goal:?}"
+        );
+    }
+}
+
+#[test]
+fn members_keep_up_inside_a_dungeon_unless_something_is_at_hand() {
+    // Rue is fifteen or thirty tiles behind; the boss is the other way.
+    let go = |outing: Option<(i32, i32)>, x, change: &dyn Fn(&mut PlayerView)| {
+        let (c, mut v, mut brain, mut society) = scene();
+        v.map.name = "Abyss of Demons".into();
+        v.map.template = Some("abyss-of-demons".into());
+        v.position = Pos { x: 45.5, y: 10.5 };
+        stand(&mut v, Pos { x, y: 10.5 });
+        enemy(&mut v, 5, Pos { x: 90.5, y: 10.5 });
+        v.quest = Some(5);
+        change(&mut v);
+        if let Some((first, second)) = outing {
+            bots_out(&mut brain, &v, &mut society, first, second);
+        }
+        brain.goal = Goal::Hunt(5);
+        quest_tests::adventure(&mut brain, &v, &c)
+    };
+    let calm = |_: &mut PlayerView| {};
+    let trip = Some((RUE, 1));
+    assert_eq!(go(None, 30.5, &calm).goal, Goal::Hunt(5));
+    assert_eq!(go(Some((1, RUE)), 30.5, &calm).goal, Goal::Hunt(5));
+    assert_eq!(go(trip, 30.5, &calm).goal, Goal::Follow(2));
+    assert_eq!(go(trip, 37.5, &calm).goal, Goal::Hunt(5), "close enough");
+    let far = go(trip, 15.5, &calm);
+    assert!(matches!(far.journey, Some(Journey::Regroup(2))));
+    let cellar = |v: &mut PlayerView| v.map.template = Some("wine-cellar".into());
+    for x in [30.5, 15.5] {
+        assert_ne!(go(trip, x, &cellar).goal, Goal::Follow(2));
+    }
+}
+
+#[test]
+fn nobody_below_twenty_teleports_after_a_friend_onto_unseen_ground_and_the_weakest_sets_the_limit()
+{
+    // A beginner jumps only to a beach its friend was just seen to leave for.
+    for (level, seen_ago, godlands, jumps) in [
+        (12, None, false, false),
+        (12, Some(15_000), false, true),
+        (12, Some(15_000), true, false),
+        (12, Some(40_000), false, false),
+        (20, None, true, true),
+    ] {
+        let (c, mut v, mut brain, mut society) = scene();
+        v.map.allow_teleport = true;
+        v.character.level = level;
+        let there = Pos { x: 60.5, y: 10.5 };
+        v.map.godland_tiles = Arc::new(godlands.then(|| tile(there)).into_iter().collect());
+        stand(&mut v, there);
+        bots_out(&mut brain, &v, &mut society, RUE, 1);
+        if let Some(ago) = seen_ago {
+            rue_goes_in(&mut v, 8, 0x712);
+            assert!(brain.escort(&v).is_none());
+            v.dungeon_entries.clear();
+            v.elapsed_ms += ago;
+            assert!(brain.escort(&v).is_none());
+        }
+        let d = quest_tests::adventure(&mut brain, &v, &c);
+        let teleports = matches!(d.journey, Some(Journey::Regroup(2)));
+        assert_eq!((d.goal, teleports), (Goal::Follow(2), jumps));
+    }
+    let (c, mut v, mut brain, mut society) = scene();
+    v.objects[0].level = Some(6);
+    bots_out(&mut brain, &v, &mut society, 1, RUE);
+    observe(&mut brain, &v, &c);
+    assert_eq!(brain.crowd.bands.limit, 1, "the leader spares Rue");
+    let (c, mut v, mut brain, mut society) = scene();
+    v.objects[0].level = Some(6);
+    bots_out(&mut brain, &v, &mut society, RUE, 1);
+    observe(&mut brain, &v, &c);
+    assert_eq!(
+        brain.crowd.bands.limit, 4,
+        "who follows Rue can defend itself"
+    );
+}
+
+#[test]
+fn the_leader_holds_the_door_for_whoever_is_behind() {
+    let (c, mut v, mut brain, mut society) = scene();
+    bots_out(&mut brain, &v, &mut society, 1, RUE);
+    portal(&mut v, 7, 0x717, 11.5);
+    v.position = Pos { x: 11.5, y: 13.5 };
+    stand(&mut v, Pos { x: 25.5, y: 14.5 });
+    let waiting = quest_tests::adventure(&mut brain, &v, &c);
+    assert!(waiting.journey.is_none() && waiting.chat.is_some());
+    stand(&mut v, Pos { x: 15.5, y: 14.5 });
+    brain.meet_guest(&v);
+    let entering = quest_tests::adventure(&mut brain, &v, &c);
+    assert!(matches!(entering.journey, Some(Journey::Portal(7))));
+}
+
+#[test]
+fn an_outing_passes_to_the_next_member_and_ends_with_the_last_two() {
+    let (_, mut v, mut brain, mut society) = scene();
+    bots_out(&mut brain, &v, &mut society, RUE, 1);
+    society.trips[0].members.push(member(60));
+    assert_eq!(brain.leader(), Some(RUE));
+    society.watch(&v);
+    assert_eq!(society.trips[0].looks, (1, 0), "the third is elsewhere");
+    society.leave(RUE);
+    brain.group = society.group(1, v.elapsed_ms);
+    assert_eq!(brain.leader(), None, "now it leads");
+    v.objects[0].account = Some(60);
+    society.watch(&v);
+    v.map.template = Some("nexus".into());
+    society.watch(&v);
+    assert_eq!(society.trips[0].looks, (2, 1), "the Nexus does not count");
+    society.leave(60);
+    assert!(society.trips.is_empty());
+}
+
+#[test]
+fn traders_and_godlands_farmers_stay_out_of_bot_outings() {
+    let (c, mut v, mut brain, mut society) = scene();
+    v.character.items[2] = -1;
+    society.actors.insert(RUE);
+    brain.holiday.humans.clear();
+    let invites = |brain: &Brain, society: &mut Society| {
+        society.next_call = 0;
+        society.cooldown.remove(&1);
+        society.next(brain, &v, &c, false).unwrap().is_some()
+    };
+    assert!(invites(&brain, &mut society));
+    let role = |role| *persona::PERSONAS.iter().find(|p| p.role == role).unwrap();
+    society.register(RUE, Default::default(), &role(persona::Role::Trader));
+    assert!(!invites(&brain, &mut society));
+    society.unregister(RUE);
+    society.register(RUE, Default::default(), &role(persona::Role::Grinder));
+    assert!(invites(&brain, &mut society));
+
+    let own = brain.profile;
+    let farmer = (persona::PERSONAS.iter())
+        .find(|p| !quests::hunts_quests(p) && bands::suitable(20, p.identity) == 4)
+        .unwrap();
+    brain.profile = *farmer;
+    assert!(!invites(&brain, &mut society));
+    brain.profile = own;
+    (brain.plan).start(plan::now(), plan::Owner::Trade, "potions".into());
+    assert!(!invites(&brain, &mut society), "it is at the market");
+    brain.plan.complete(plan::now(), "sold");
+    for (profile, answers) in [(*farmer, false), (own, true)] {
+        brain.profile = profile;
+        let peer = member(1);
+        let purpose = Purpose::Equipment;
+        let plan = Plan::Invite { peer, purpose };
+        society.apply(member(RUE), plan, false, v.elapsed_ms);
+        assert_eq!(
+            society.next(&brain, &v, &c, false).unwrap().is_some(),
+            answers
+        );
+        society.offers.clear();
+    }
+}
+
+#[test]
+fn a_bot_makes_at_most_three_friends_and_some_make_none() {
+    let mut made = BTreeSet::new();
+    for profile in persona::PERSONAS.iter().take(60) {
+        let mut society = Society::default();
+        society.register(1, [[90, 91, 92, 93].into(), BTreeSet::new()], profile);
+        assert!(!society.remember(1, 50, profile));
+        assert!(society.friend(1, 93), "old friends stay");
+        society.register(1, Default::default(), profile);
+        made.insert(
+            (50..60)
+                .filter(|p| society.remember(1, *p, profile))
+                .count(),
+        );
+    }
+    assert_eq!(made, [0, 1, 2, 3].into());
+}
+
+#[test]
+fn a_bot_that_cannot_come_knows_why() {
+    let (c, mut v, ..) = scene();
+    let sprite = Purpose::Run {
+        portal: 0x70c,
+        item: None,
+    };
+    assert_eq!(sprite.unready(&v, &c), None);
+    v.character.level = 5;
+    assert_eq!(sprite.unready(&v, &c), Some("too_weak"));
+    v.character.mp = 0;
+    assert_eq!(sprite.unready(&v, &c), Some("low_mana"));
+    v.character.hp = 1;
+    assert_eq!(sprite.unready(&v, &c), Some("low_health"));
+}
+
+#[test]
+fn a_bot_beside_its_person_does_not_keep_running_off_and_back() {
+    // Rue stands, walks up and down or comes along; the boss lies to the right. A minute, by quarter seconds.
+    let mut wrong = vec![];
+    for (template, name) in [("realm", "Realm"), ("abyss-of-demons", "Abyss of Demons")] {
+        for (mut pace, comes_along) in [(0., false), (1.2, false), (0., true)] {
+            let (c, mut v, mut brain) = out_with_rue();
+            v.session.world = 1;
+            v.map.name = name.into();
+            v.map.template = Some(template.into());
+            v.map.allow_teleport = false;
+            v.character.level = 12;
+            enemy(&mut v, 5, Pos { x: 120.5, y: 10.5 });
+            v.quest = Some(5);
+            v.position = Pos { x: 62.5, y: 10.5 };
+            let mut rue = Pos { x: 60.5, y: 10.5 };
+            let (mut switches, mut near, mut furthest) = (0, 0, v.position.x);
+            for _ in 0..240 {
+                v.tick += 5;
+                v.time_ms += 250;
+                v.elapsed_ms += 250;
+                if comes_along && v.position.distance(rue) > 4. {
+                    rue.x += 0.7 * (v.position.x - rue.x).signum();
+                }
+                if !(6.5..=60.5).contains(&(rue.x - pace)) {
+                    pace = -pace;
+                }
+                rue.x -= pace;
+                stand(&mut v, rue);
+                assert!(brain.escort(&v).is_none());
+                let d = quest_tests::adventure(&mut brain, &v, &c);
+                let follows = |goal: &Goal| matches!(goal, Goal::Follow(_));
+                switches += usize::from(follows(&d.goal) != follows(&brain.goal));
+                near += usize::from(v.position.distance(rue) <= 13.);
+                brain.goal = d.goal;
+                if let Some(to) = d.movement {
+                    let part = (1.4 / v.position.distance(to)).min(1.);
+                    v.position.x += (to.x - v.position.x) * part;
+                    v.position.y += (to.y - v.position.y) * part;
+                }
+                furthest = furthest.max(v.position.x);
+            }
+            let told = format!("{name}, pace {pace}, along {comes_along}: {switches} switches");
+            // Rue turns round five times a minute, and each time it has to see which way she goes.
+            let allowed = if pace == 0. { 6 } else { 15 };
+            let good = switches <= allowed && near >= 220 && (furthest > 100.) == comes_along;
+            wrong.extend((!good).then(|| format!("{told}, near {near}, got to {furthest}")));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

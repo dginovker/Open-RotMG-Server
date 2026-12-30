@@ -1341,11 +1341,7 @@ pub(super) async fn launch(
     let ((mut id, mut output, mut sender, mut brain), lists) = result?;
     {
         let mut society = app.society.lock().expect("adventure registry poisoned");
-        society.register(account, lists);
-        if profile.seated {
-            // Nobody invites a trader on an outing, and it invites nobody.
-            society.cooldown.insert(account, u64::MAX);
-        }
+        society.register(account, lists, &profile);
     }
     let app = app.clone();
     app.thinking.clone().spawn(async move {
@@ -1430,13 +1426,17 @@ pub(super) async fn launch(
                         }
                     }
                     if let Some(selected) = selected { ensure!(view.session.character == selected, "selected autonomous character changed"); }
-                    if view.map.template.as_deref() == Some("nexus") && brain.agreement.as_ref().is_none_or(|a|a.waiting.is_none()) && brain.group_lost_since.is_some_and(|since|view.time_ms.saturating_sub(since)>=30000) {
-                        app.society.lock().expect("adventure registry poisoned").leave(account);
+                    let leader = brain.leader();
+                    if (view.map.template.as_deref() == Some("nexus") || leader.is_some()) && brain.agreement.as_ref().is_none_or(|a|a.waiting.is_none()) && brain.group_lost_since.is_some_and(|since|view.time_ms.saturating_sub(since)>=if leader.is_some() {60000} else {30000}) {
+                        // With another member still here, it is the leader who got lost.
+                        let gone = leader.filter(|_|!social::companions(&view,brain.group.as_ref()).is_empty()).unwrap_or(account);
+                        app.society.lock().expect("adventure registry poisoned").leave(gone);
                         brain.group_lost_since=None;
-                        tracing::info!(account,"autonomous rendezvous timed out; continuing independently");
+                        tracing::info!(account,gone,"autonomous rendezvous timed out; continuing independently");
                     }
                     {
                         let mut society=app.society.lock().expect("adventure registry poisoned");
+                        society.watch(&view);
                         brain.group=society.group(account,view.elapsed_ms);
                         brain.offered=society.outgoing(account,view.elapsed_ms);
                         society.set_leaving(account,brain.leaving(&view));
@@ -1444,7 +1444,7 @@ pub(super) async fn launch(
                     accompany_guest(&app, &mut brain, &view).await?;
                     if ready_reply.is_none() && let Some(word) = brain.at_their_door(&view, &app.content) {
                         tracing::info!(account, word, "bot told its partner at a dungeon");
-                        let mut request = brain.words_for(brain.guest_seen(&view).context("told a partner out of sight")?, "", &word);
+                        let mut request = brain.words_for(brain.leader_seen(&view).context("told a partner out of sight")?, "", &word);
                         let reply = request.answer.take().context("words for a partner")?;
                         ready_reply = Some((request, reply, "plain".into()));
                     }
@@ -1454,7 +1454,7 @@ pub(super) async fn launch(
                         let peers = app.society.lock().expect("adventure registry poisoned").completed(account, &view, &completed);
                         if brain.guest().is_some() { brain.remark(&view, &["gg", "nice", "gg ty"]); }
                         for peer in peers {
-                            if app.society.lock().expect("adventure registry poisoned").remember(account, peer) {
+                            if app.society.lock().expect("adventure registry poisoned").remember(account, peer, &profile) {
                                 remember_clear_peer(&app, id, account, peer).await?;
                                 tracing::info!(account,peer,"autonomous shared clear remembered in account lock list");
                             }

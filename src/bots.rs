@@ -1457,8 +1457,14 @@ impl Brain {
         self.mind.events.observe(v);
         self.pressed = false;
         // People have trades, the Vault and loading screens, so they get more patience.
-        let party = social::companions(v, self.group.as_ref());
-        if self.group.is_some() && self.guest().is_none() && party.is_empty() {
+        let lost = self.guest().is_none()
+            && match self.leader() {
+                Some(_) => self.leader_seen(v).is_none(),
+                None => {
+                    self.group.is_some() && social::companions(v, self.group.as_ref()).is_empty()
+                }
+            };
+        if lost {
             self.group_lost_since.get_or_insert(v.time_ms);
         } else {
             self.group_lost_since = None;
@@ -2100,7 +2106,7 @@ impl Brain {
         if v.map.template.as_deref() == Some("nexus")
             && (self.profile.seated
                 || self.agreement.is_none()
-                    && self.guest().is_none()
+                    && self.leader().is_none()
                     && v.time_ms < self.nexus_until)
         {
             if decision.item.is_none()
@@ -2174,7 +2180,7 @@ impl Brain {
             }
             // Someone is waiting to set off.
             plan::Owner::Trade | plan::Owner::Bank
-                if self.guest().is_some() && !self.mind.market.engaged() =>
+                if self.outing().is_some() && !self.mind.market.engaged() =>
             {
                 if self.plan.owner() == Some(owner) {
                     Done("left with a partner")
@@ -3217,14 +3223,14 @@ impl Brain {
             }
         }
         self.crowd.observe_gathering(v, &self.goal);
-        if let Some(guest) = self.guest_afar(v, content, s) {
+        if let Some(leader) = self.leader_afar(v, content, s) {
             tracing::info!(
                 player = v.session.player,
-                guest,
+                leader,
                 "autonomous teleport to outing partner"
             );
-            decision.journey = Some(Journey::Regroup(guest));
-            decision.goal = Goal::Follow(guest);
+            decision.journey = Some(Journey::Regroup(leader));
+            decision.goal = Goal::Follow(leader);
             self.next_teleport = v.time_ms + 10_000;
             return Ok(decision);
         }
@@ -3540,7 +3546,7 @@ impl Brain {
             let shortcut = if matches!(goal, Goal::Hunt(_))
                 && self.agreement.is_none()
                 && self.companion.is_none()
-                && self.guest().is_none()
+                && self.leader().is_none()
                 && health >= 0.75
                 && peaceful
                 && decision.item.is_none()
@@ -3822,8 +3828,10 @@ impl Brain {
                 && self.portal.is_none_or(|(seen, _)| seen != portal)
                 && (outside || v.map.template.as_deref() == Some("nexus"))
             {
-                let guest = self.guest_seen(v).map(|m| (m.id, m.position));
-                let behind = guest.filter(|(_, at)| at.distance(v.position) > 4.);
+                let guest = self.guest().and(self.leader_seen(v));
+                let awaited = guest.map(|m| (m.id, m.position)).or(self.straggler(v));
+                let behind =
+                    awaited.filter(|(_, at)| at.distance(v.position) > crowds::FOLLOW_REACH);
                 self.calls.guest = behind.map(|(id, _)| id);
                 let kind = v
                     .objects
@@ -3833,13 +3841,18 @@ impl Brain {
                     .kind;
                 let call = outside
                     && (guest.is_some()
-                        || self.guest().is_none()
+                        || behind.is_some()
+                        || self.leader().is_none()
                             && !self.answering(v, kind)
                             && self.rng.gen_bool(0.5));
                 self.portal = Some((portal, if call { u64::MAX } else { 0 }));
-                if !outside && guest.is_some() {
+                if !outside && (guest.is_some() || behind.is_some()) {
+                    let patience = match guest {
+                        Some(_) => escort::PATIENCE_MS,
+                        None => calls::HOLD_MS,
+                    };
                     let (wait, words) = match behind {
-                        Some(_) => (escort::PATIENCE_MS, ["this one", "in here", "over here"]),
+                        Some(_) => (patience, ["this one", "in here", "over here"]),
                         None => (2500, ["go", "lets go", "k go"]),
                     };
                     self.portal = Some((portal, v.time_ms + wait));
@@ -3867,7 +3880,7 @@ impl Brain {
             }
             if let Goal::Follow(id) = goal
                 && (!farmer || committed)
-                && self.guest_seen(v).is_none_or(|m| m.id != id)
+                && self.leader_seen(v).is_none_or(|m| m.id != id)
                 && v.position.distance(destination) > 8.
                 && v.time_ms >= self.next_teleport
                 && decision.item.is_none()
@@ -3923,7 +3936,7 @@ impl Brain {
             }
             decision.goal = goal;
             decision.movement = movement;
-            if ((self.agreement.is_some() || self.guest().is_some())
+            if ((self.agreement.is_some() || self.leader().is_some())
                 && matches!(decision.goal, Goal::Follow(_) | Goal::Gather(_))
                 || matches!(
                     decision.goal,

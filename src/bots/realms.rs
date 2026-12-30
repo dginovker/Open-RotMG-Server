@@ -39,6 +39,10 @@ impl Brain {
         v: &PlayerView,
         grid: &Grid,
     ) -> Result<Option<(i32, Pos)>> {
+        // Bots leave the choice of a Realm to their leader; a person may be waiting for the bot to choose.
+        if self.guest().is_none() && self.leader_seen(v).is_some() {
+            return Ok(None);
+        }
         // The Nexus hedge route can leave sight of a portal before turning back toward it.
         if let Some((Goal::Portal(id), until, position)) = self.travel
             && self.goal == Goal::Portal(id)

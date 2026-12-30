@@ -278,7 +278,7 @@ impl Brain {
         }
         match v.player_markers.iter().find(|m| m.id == guest) {
             None => self.enter_now(v, "guest_left"),
-            Some(m) if m.position.distance(v.position) <= 4. => {
+            Some(m) if m.position.distance(v.position) <= crowds::FOLLOW_REACH => {
                 self.enter_now(v, "guest_arrived");
                 self.remark(v, &["go", "lets go", "k go"]);
             }

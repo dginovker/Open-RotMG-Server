@@ -756,7 +756,7 @@ pub(super) async fn publish(
             );
             if let Some(adventures::Plan::Invite { purpose, .. }) = &plan {
                 ensure!(
-                    purpose.ready(&current, &content)
+                    purpose.unready(&current, &content).is_none()
                         && current
                             .objects
                             .iter()

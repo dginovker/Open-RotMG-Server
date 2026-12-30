@@ -1,5 +1,6 @@
 use super::*;
 
+use crate::world::view::PlayerMarker;
 use serde::Serialize;
 
 /// How long a person is left alone by all bots together after one asked them along.
@@ -65,8 +66,8 @@ impl Purpose {
                 .first()
                 .is_some_and(|k| *k >= 0 && c.objects[&(*k as u16)].tier.is_none_or(|t| t >= tier))
     }
-    pub(super) fn ready(self, v: &PlayerView, c: &Content) -> bool {
-        ready(v, c) && self.suits(v, c)
+    pub(super) fn unready(self, v: &PlayerView, c: &Content) -> Option<&'static str> {
+        unready(v, c).or_else(|| (!self.suits(v, c)).then_some("too_weak"))
     }
     pub(super) fn suits(self, v: &PlayerView, c: &Content) -> bool {
         match self {
@@ -117,6 +118,8 @@ pub(super) struct Adventure {
     pub guest: Option<i32>,
     /// Who asked them, and speaks for the others.
     pub host: i32,
+    /// How often members looked around on the way, and how often they saw everyone.
+    pub looks: (u64, u64),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -131,6 +134,32 @@ pub(super) enum Phase {
 pub(super) type Earned = (i32, [u64; crate::dungeon::DUNGEONS.len()]);
 
 impl Adventure {
+    fn ended(&self, reason: &str) {
+        let (looks, together) = self.looks;
+        tracing::info!(
+            members = ?self.members,
+            purpose = ?self.purpose,
+            finished = self.finished,
+            reason,
+            looks,
+            together_percent = together * 100 / looks.max(1),
+            "autonomous adventure ended"
+        );
+    }
+    pub(super) fn leader(&self) -> i32 {
+        self.guest.unwrap_or(self.members[0].account)
+    }
+    /// The level of the weakest companion in sight; with a person along only theirs counts.
+    pub(super) fn weakest(&self, v: &PlayerView) -> Option<i32> {
+        let companions = self
+            .members
+            .iter()
+            .map(|m| m.account)
+            .filter(|a| *a != v.session.account && self.guest.is_none_or(|guest| guest == *a));
+        companions
+            .filter_map(|a| v.objects.iter().find(|o| o.account == Some(a))?.level)
+            .min()
+    }
     pub(super) fn met(&self, v: &PlayerView, before: &Earned) -> bool {
         let cleared = crate::dungeon::DUNGEONS
             .iter()
@@ -210,6 +239,8 @@ pub(super) struct Deal {
 #[derive(Default)]
 pub(crate) struct Society {
     actors: BTreeSet<i32>,
+    /// Bots here to trade even without a seat go along with people, not with other bots.
+    traders: BTreeSet<i32>,
     offers: Vec<Offer>,
     trips: Vec<Adventure>,
     pub(super) cooldown: BTreeMap<i32, u64>,
@@ -231,8 +262,19 @@ pub(crate) struct Society {
     pub(super) chatter: chatter::Stage,
 }
 impl Society {
-    pub(super) fn register(&mut self, account: i32, lists: crate::store::AccountLists) {
+    pub(super) fn register(
+        &mut self,
+        account: i32,
+        lists: crate::store::AccountLists,
+        profile: &Profile,
+    ) {
         self.actors.insert(account);
+        if profile.seated {
+            // Nobody invites a trader on an outing, and it invites nobody.
+            self.cooldown.insert(account, u64::MAX);
+        } else if profile.role == persona::Role::Trader {
+            self.traders.insert(account);
+        }
         // Ordinary lock lists survive avatar death and already participate in release backups.
         self.friends
             .insert(account, lists[0].iter().copied().take(4).collect());
@@ -336,6 +378,7 @@ impl Society {
     pub(super) fn unregister(&mut self, account: i32) {
         self.leave(account);
         self.actors.remove(&account);
+        self.traders.remove(&account);
         self.friends.remove(&account);
         self.ignored.remove(&account);
         self.cooldown.remove(&account);
@@ -363,7 +406,11 @@ impl Society {
         }
         // Alone is no outing, and "cant im with" nobody is no reason.
         self.trips.retain(|t| {
-            t.members.len() > 1 && t.members.iter().any(|p| actors.contains(&p.account))
+            let on = t.members.len() > 1 && t.members.iter().any(|p| actors.contains(&p.account));
+            if !on {
+                t.ended("split_up");
+            }
+            on
         });
         tracing::info!(account, "autonomous adventure released");
     }
@@ -373,15 +420,9 @@ impl Society {
         }
         self.trips.retain(|t| {
             if t.until <= now {
-                tracing::info!(
-                    members = ?t.members,
-                    finished = t.finished,
-                    "autonomous adventure expired"
-                );
-                false
-            } else {
-                true
+                t.ended("time_up");
             }
+            t.until > now
         });
     }
     pub(super) fn group(&mut self, account: i32, now: u64) -> Option<Adventure> {
@@ -390,6 +431,15 @@ impl Society {
             .iter()
             .find(|t| t.members.iter().any(|p| p.account == account))
             .cloned()
+    }
+    /// Counts how much of an outing its members spend in sight of each other, outside the Nexus and Vault.
+    pub(super) fn watch(&mut self, v: &PlayerView) {
+        let own = |member: &Member| member.account == v.session.account;
+        if let Some(trip) = self.trips.iter_mut().find(|t| t.members.iter().any(own)) {
+            let phase = trip.phase(v);
+            trip.looks.0 += u64::from(matches!(phase, Phase::Adventuring | Phase::Regrouping));
+            trip.looks.1 += u64::from(phase == Phase::Adventuring);
+        }
     }
     /// The bot that asked this person along on the outing they are on.
     pub(super) fn host(&self, person: i32) -> Option<i32> {
@@ -492,6 +542,7 @@ impl Society {
             purpose,
             until: now + 3_600_000,
             finished: false,
+            looks: (0, 0),
         });
     }
     /// Takes an outing already under way somewhere else.
@@ -531,8 +582,14 @@ impl Society {
             o.answer_started = true;
             self.cooldown.insert(v.session.account, now + 90000);
             let plan = Plan::Answer(o.clone());
-            if matches!(o.purpose, Purpose::Run { .. }) && brain.prefers_godlands(v) {
+            if let Some(refusal) = brain.unwilling(v) {
                 let owner = o.to.clone();
+                tracing::info!(
+                    account = owner.account,
+                    peer = o.from.account,
+                    refusal,
+                    "adventure plan settled without wording"
+                );
                 self.apply(owner, plan, false, now);
                 return Ok(None);
             }
@@ -547,7 +604,7 @@ impl Society {
                 .offers
                 .iter()
                 .any(|o| o.from.account == v.session.account)
-            || !ready(v, content)
+            || unready(v, content).is_some()
         {
             return Ok(None);
         }
@@ -566,9 +623,7 @@ impl Society {
         let Some(purpose) = purpose else {
             return Ok(None);
         };
-        // Among themselves, Godlands farmers already gather in trains.
-        let bots = matches!(purpose, Purpose::Equipment | Purpose::Experience)
-            || !brain.prefers_godlands(v);
+        let bots = brain.unwilling(v).is_none() && !self.traders.contains(&v.session.account);
         let Some(peer) = v
             .objects
             .iter()
@@ -577,7 +632,7 @@ impl Society {
                     a != v.session.account
                         && !self.occupied(a)
                         && self.cooldown.get(&a).is_none_or(|until| *until <= now)
-                        && (bots && self.actors.contains(&a)
+                        && (bots && self.actors.contains(&a) && !self.traders.contains(&a)
                             || language
                                 && !self.actors.contains(&a)
                                 && self.invitable(a, now)
@@ -710,6 +765,7 @@ impl Society {
                             until,
                             finished: false,
                             guest,
+                            looks: (0, 0),
                         });
                     }
                 } else {
@@ -733,29 +789,32 @@ impl Society {
             Plan::Invite { peer, purpose } => (*purpose, peer.account),
             Plan::Answer(o) => (o.purpose, o.from.account),
         };
-        let ready = purpose.ready(v, c)
-            && v.objects
-                .iter()
-                .any(|p| p.account == Some(peer) && purpose.public_ready(p, c));
+        let partner = v.objects.iter().find(|p| p.account == Some(peer));
+        let refusal = purpose.unready(v, c).or_else(|| match partner {
+            None => Some("partner_out_of_sight"),
+            Some(p) => (!purpose.public_ready(p, c)).then_some("partner_too_weak"),
+        });
         if let Err(error) = self.validate(owner.account, &plan, v.elapsed_ms) {
             tracing::info!(account = owner.account, peer, %error, "silent adventure plan obsolete");
-        } else if ready || matches!(plan, Plan::Answer(_)) {
+        } else if refusal.is_none() || matches!(plan, Plan::Answer(_)) {
             tracing::info!(
                 account = owner.account,
                 peer,
                 ?purpose,
-                ready,
+                refusal,
                 "adventure plan settled without wording"
             );
-            self.apply(owner, plan, ready, v.elapsed_ms);
+            self.apply(owner, plan, refusal.is_none(), v.elapsed_ms);
         }
     }
-    pub(super) fn remember(&mut self, account: i32, peer: i32) -> bool {
+    pub(super) fn remember(&mut self, account: i32, peer: i32, profile: &Profile) -> bool {
+        // Some make friends easily and some never do.
+        let most = persona::seed(profile.identity) as usize % 4;
         let friends = self
             .friends
             .get_mut(&account)
             .expect("registered social account");
-        if friends.contains(&peer) || friends.len() >= 4 {
+        if friends.contains(&peer) || friends.len() >= most {
             return false;
         }
         friends.insert(peer);
@@ -921,14 +980,23 @@ fn godlands_farmer_does_not_start_or_accept_a_speed_outing() {
     assert!(society.offers.is_empty() && society.trips.is_empty());
 }
 
-pub(super) fn ready(v: &PlayerView, content: &Content) -> bool {
-    v.character.level >= 1
-        && matches!(v.map.template.as_deref(), Some("realm") | Some("nexus"))
-        && v.character.hp * 4 >= v.character.stats[0] * 3
-        && v.character.mp * 3 >= v.character.stats[1]
-        && !v.objects.iter().any(|o| {
-            content.objects[&o.kind].enemy && o.hp > 0 && o.position.distance(v.position) < 6.
-        })
+/// Why a player cannot set out right now.
+fn unready(v: &PlayerView, content: &Content) -> Option<&'static str> {
+    let own = &v.character;
+    let fighting = v.objects.iter().any(|o| {
+        content.objects[&o.kind].enemy && o.hp > 0 && o.position.distance(v.position) < 6.
+    });
+    [
+        (
+            !matches!(v.map.template.as_deref(), Some("realm" | "nexus")),
+            "in_a_dungeon",
+        ),
+        (own.hp * 4 < own.stats[0] * 3, "low_health"),
+        (own.mp * 3 < own.stats[1], "low_mana"),
+        (fighting, "enemy_close"),
+    ]
+    .into_iter()
+    .find_map(|(so, reason)| so.then_some(reason))
 }
 impl Brain {
     /// What this player's present goal needs company for.
@@ -969,16 +1037,49 @@ impl Brain {
         }
         Ok(None)
     }
+    /// Why this player goes nowhere with other bots now. Members keep up with each other, so an outing would take a
+    /// farmer off the train, and the others would stand around while one trades.
+    fn unwilling(&self, v: &PlayerView) -> Option<&'static str> {
+        let errand = matches!(
+            self.plan.owner(),
+            Some(plan::Owner::Trade | plan::Owner::Bank)
+        );
+        if self.prefers_godlands(v) {
+            Some("prefers_godlands")
+        } else {
+            errand.then_some("on_an_errand")
+        }
+    }
+    pub(super) fn outing(&self) -> Option<&Adventure> {
+        self.group.as_ref().filter(|g| !g.finished)
+    }
     /// The person this player is out with.
     pub(super) fn guest(&self) -> Option<i32> {
-        self.group.as_ref().filter(|g| !g.finished)?.guest
+        self.outing()?.guest
     }
-    pub(super) fn guest_seen<'a>(
-        &self,
-        v: &'a PlayerView,
-    ) -> Option<&'a crate::world::view::PlayerMarker> {
-        let guest = self.guest()?;
-        v.player_markers.iter().find(|m| m.account == guest)
+    /// Whom this player keeps up with: the person along, otherwise the first member, who follows nobody.
+    pub(super) fn leader(&self) -> Option<i32> {
+        self.outing()
+            .map(Adventure::leader)
+            .filter(|a| *a != self.mind.account)
+    }
+    pub(super) fn leader_seen<'a>(&self, v: &'a PlayerView) -> Option<&'a PlayerMarker> {
+        let leader = self.leader()?;
+        v.player_markers.iter().find(|m| m.account == leader)
+    }
+    /// The bot furthest behind, for whom the bot in the lead holds a door. Those closer see it go in.
+    pub(super) fn straggler(&self, v: &PlayerView) -> Option<(i32, Pos)> {
+        let trip = self.outing().filter(|_| self.leader().is_none())?;
+        (v.player_markers.iter())
+            .filter(|m| {
+                m.id != v.session.player && trip.members.iter().any(|p| p.account == m.account)
+            })
+            .map(|m| (m.id, m.position))
+            .max_by(|a, b| {
+                let away = |p: Pos| p.distance(v.position);
+                away(a.1).total_cmp(&away(b.1))
+            })
+            .filter(|(_, at)| at.distance(v.position) > escort::LEASH)
     }
     /// The dungeon whose openers this player hunts.
     pub(super) fn seeking(&self, v: &PlayerView) -> Option<u16> {
