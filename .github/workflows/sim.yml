@@ -6,8 +6,8 @@ on:
       before: {description: 'NAME=RUN, a "Bot test build" run', required: true}
       after: {description: The same for the other side, required: true}
       maps: {description: realm_seed of each map, default: '[109, 119]'}
-      seeds: {default: '[1, 2, 3]'}
-      minutes: {default: '62'}
+      seeds: {default: '[1, 2]'}
+      minutes: {default: '30'}
       accounts: {description: Starting accounts from inputs/, default: aged}
       start: {description: Unix seconds when the simulation begins, default: '1798568860'}
       options: {description: More options for run.py, default: --realms 1}
@@ -28,6 +28,7 @@ jobs:
     timeout-minutes: 355
     strategy:
       fail-fast: false
+      max-parallel: 4 # the account runs 20 jobs at once and builds need some of them
       matrix: {map: "${{ fromJSON(inputs.maps) }}", seed: "${{ fromJSON(inputs.seeds) }}"}
     env:
       BEFORE: ${{ inputs.before }}
