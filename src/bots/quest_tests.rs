@@ -2772,11 +2772,20 @@ fn a_seated_trader_stays_in_the_nexus_and_changes_an_offer_nobody_takes() {
 }
 
 #[test]
-fn an_empty_belt_makes_a_health_potion_worth_a_detour() {
-    // Holding one, or with a monster close by, the bag waits.
-    for (held, danger, taken) in [(-1, false, true), (0xa22, false, false), (-1, true, false)] {
+fn an_empty_belt_or_slot_makes_a_bag_worth_a_detour() {
+    // Holding a potion or wearing a robe, or with a monster close by, the bag waits.
+    let (robe, better, potion) = (0xa5c, 0xa7e, 0xa22);
+    for (slot, held, lies, danger, taken) in [
+        (4, -1, potion, false, true),
+        (4, potion, potion, false, false),
+        (4, -1, potion, true, false),
+        (2, -1, better, false, true),
+        (2, robe, better, false, false),
+        (2, -1, better, true, false),
+    ] {
         let (c, mut v) = fixture();
-        v.character.items[4] = held;
+        v.character.items[4] = potion;
+        v.character.items[slot] = held;
         let mut object = |id, kind: u16, x, y, contents| {
             let hp = c.objects[&kind].hp;
             v.objects.push(VisibleObject {
@@ -2795,7 +2804,7 @@ fn an_empty_belt_makes_a_health_potion_worth_a_detour() {
                 condition_mask: Some(0),
             });
         };
-        object(9, 0x500, 18.5, 10.5, vec![0xa22]);
+        object(9, 0x500, 18.5, 10.5, vec![lies]);
         if danger {
             object(3, 0x617, 10.5, 14.5, vec![]);
         }
@@ -2804,7 +2813,7 @@ fn an_empty_belt_makes_a_health_potion_worth_a_detour() {
         assert_eq!(
             goal == Goal::Loot(9),
             taken,
-            "held {held} danger {danger}: {goal:?}"
+            "slot {slot} held {held} danger {danger}: {goal:?}"
         );
     }
 }

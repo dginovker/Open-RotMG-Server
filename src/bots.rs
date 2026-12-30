@@ -2975,6 +2975,7 @@ impl Brain {
             let needs_mana = v.character.items[1] >= 0
                 && v.character.mp / 2 < content.get(v.character.items[1] as u16)?.mana_cost;
             let needs_health = combat::health_potion(v, content).is_none();
+            let slots = &content.get(v.character.class)?.slots;
             for bag in v
                 .objects
                 .iter()
@@ -2997,16 +2998,18 @@ impl Brain {
                     )?
                     .is_some()
                 {
-                    // A distant objective must not outrank replenishing an exhausted ability or the last health potion.
-                    let replenishing =
-                        peaceful(enemies, v.position)
-                            && bag.contents.iter().filter(|kind| **kind >= 0).any(|kind| {
-                                match content.objects[&(*kind as u16)].activate.as_str() {
-                                    "Magic" => needs_mana,
-                                    "Heal" => needs_health,
-                                    _ => false,
-                                }
-                            });
+                    // A distant objective must not outrank replenishing an exhausted ability, the last health potion or
+                    // gear for an empty slot.
+                    let replenishing = peaceful(enemies, v.position)
+                        && bag.contents.iter().filter(|kind| **kind >= 0).any(|kind| {
+                            let item = &content.objects[&(*kind as u16)];
+                            match item.activate.as_str() {
+                                "Magic" => needs_mana,
+                                "Heal" => needs_health,
+                                _ => (slots[..4].iter().zip(&v.character.items))
+                                    .any(|(slot, worn)| *worn < 0 && *slot == item.slot_type),
+                            }
+                        });
                     let score = if replenishing {
                         98.
                     } else if bag
