@@ -579,6 +579,50 @@ fn a_person_is_not_turned_down_over_a_fight_that_ends_in_time() {
 }
 
 #[test]
+fn a_harmless_enemy_in_range_keeps_nobody_from_a_dungeon_call_but_danger_does() {
+    let (hobbit, medusa) = (0x617, 0x654);
+    type Change = fn(&mut PlayerView);
+    let calm: Change = |_| {};
+    let hit: Change = |v| v.bot_damage_3s = 40;
+    for (case, kind, count, distance, change, goes) in [
+        ("one weak enemy in range", hobbit, 1, 6.5, calm, true),
+        ("beside it", hobbit, 1, 4., calm, false),
+        ("losing health", hobbit, 1, 6.5, hit, false),
+        ("in a pack", medusa, 6, 6.5, calm, false),
+    ] {
+        let (c, mut v, mut b) = sprite_scene(1);
+        for id in 0..count {
+            v.objects.push(VisibleObject {
+                id: 50 + id,
+                kind,
+                position: Pos {
+                    x: v.position.x + distance,
+                    y: v.position.y,
+                },
+                hp: c.objects[&kind].hp,
+                max_hp: c.objects[&kind].hp,
+                ..quest_tests::fixture().1.objects.remove(0)
+            });
+        }
+        change(&mut v);
+        assert!(
+            progression::can_fight(&v, &c, &v.objects[0]),
+            "{case}: only the danger differs"
+        );
+        let blocked = (!goes).then_some("nearby_combat_or_danger");
+        let sprite = Activity::Dungeon(0x70c);
+        assert_eq!(
+            b.call_rejection(&v, &c, sprite, 200).unwrap(),
+            blocked,
+            "{case}"
+        );
+        // A train is no reason to leave a fight.
+        let gods = b.call_rejection(&v, &c, Activity::Gods, 200).unwrap();
+        assert_eq!(gods, Some("nearby_combat_or_danger"), "{case}");
+    }
+}
+
+#[test]
 fn an_answer_still_owed_does_not_cancel_setting_off_for_a_call() {
     for called in [true, false] {
         let (c, v, mut b) = sprite_scene(1);

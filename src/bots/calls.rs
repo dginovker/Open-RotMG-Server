@@ -26,6 +26,8 @@ pub(super) const HOLD_MS: u64 = 20_000;
 const TRAIN_QUIET_MS: u64 = 900_000;
 /// A dungeon call draws at least this many of those it suits.
 const COMPANY: usize = 2;
+/// Expected fire each second, as a share of full health, that a player gets out of before it goes anywhere.
+const PACK: f32 = 0.08;
 /// Reasons that pass while a portal still stands: the call is weighed again until it closes.
 /// Live, Dec 28 2026: none of 1,420 decisions on a dungeon call was a yes, and most of the able were merely hurt.
 const PASSING: [&str; 5] = [
@@ -429,10 +431,15 @@ impl Brain {
             .get(&0)
             .context("weapon projectile missing")?;
         let range = projectile.speed * projectile.lifetime / 10000.;
-        if v.objects.iter().any(|o| {
-            if o.hp <= 0 || !c.objects[&o.kind].enemy {
-                return false;
-            }
+        let enemies = v.objects.iter();
+        let enemies = enemies.filter(|o| o.hp > 0 && c.objects[&o.kind].enemy);
+        let enemies: Vec<_> = enemies.collect();
+        // A fight that costs nothing can be left for a dungeon at any time.
+        let pressed = !gathers
+            || v.bot_damage_3s > 0
+            || dodge::exposure(&dodge::foes(v, c, &enemies), v.position)
+                > v.character.stats[0] as f32 * PACK;
+        if enemies.iter().any(|o| {
             let distance = o.position.distance(v.position);
             let can_fight = progression::can_fight(v, c, o);
             let engaged = matches!(&self.goal, Goal::Fight(target) | Goal::Hunt(target) if *target == o.id)
@@ -440,7 +447,10 @@ impl Brain {
             // Seeing the advertised activity is not itself an ongoing fight.
             distance <= 5.
                 || (!can_fight && distance < 8.)
-                || (can_fight && progression::vulnerable(o) && (distance < range || engaged))
+                || (pressed
+                    && can_fight
+                    && progression::vulnerable(o)
+                    && (distance < range || engaged))
         }) {
             return Ok(Some("nearby_combat_or_danger"));
         }
