@@ -38,6 +38,7 @@ def main():
     for name, value in dict(population=80, veterans=5, traders=10, realms=2).items():
         p.add_argument('--' + name, type=int, default=value)
     p.add_argument('--real-before', action='store_true', help='run the before side in real time from now on, and simulate after from the same moment')
+    p.add_argument('--after-env', action='append', default=[], metavar='NAME=VALUE', help='environment for the after side only')
     a = p.parse_args()
     if len(a.build) not in (2, 4):
         p.error('give BINARY DATA for one or two sides')
@@ -67,7 +68,7 @@ def main():
             'setarch', '-R', 'env', f'LD_PRELOAD={library}', f'SIM_SEED={a.seed}', f'SIM_EPOCH={a.start}', f'SIM_SECONDS={a.minutes * 60}']
         servers[side] = subprocess.Popen(
             [*clock, Path(a.build[2 * i]).resolve(strict=True), '--config', 'config.json'],
-            cwd=d, stdout=(d / 'server.log').open('w'), stderr=(d / 'server.err').open('w'))
+            cwd=d, env={**os.environ, **(dict(pair.split('=', 1) for pair in a.after_env) if side == 'after' else {})}, stdout=(d / 'server.log').open('w'), stderr=(d / 'server.err').open('w'))
     failed, running, told = False, dict(servers), started
     while running:
         time.sleep(1)
