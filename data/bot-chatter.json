@@ -1,0 +1,909 @@
+[
+{"id":"ding","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[3,19]}},"chance":0.5,"say":["{level}","ding","lvl {level}","{level} woo","ding {level}"]},
+  {"by":"other","say":["gz","grats","only {level} lol","gz {name}","wow {level}"]}]},
+{"id":"ding_twenty","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[20,20]}},"say":["20 finally","lvl 20!!","20 woot","omg 20","20 now pots"]},
+  {"by":"other","say":["gz","gz {name}","grats now dont die","now the hard part","20 is nothing lol"]},
+  {"by":"opener","chance":0.5,"say":["lol","ty {other}","shush","ill try"]}]},
+{"id":"ding_wizard","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[20,20]},"is":{"class":["wizard"]}},"say":["20 wiz","wiz 20","20 on my wiz"]},
+  {"by":"other","say":["wow another wiz","so original","everyone is wiz"]},
+  {"by":"opener","chance":0.6,"say":["range > all","bc its good","u mad"]}]},
+{"id":"potion_drop","on":"loot","turns":[
+  {"by":"opener","when":{"item":["stat_potion"]},"say":["{item}!!","omg {item}","yay {item}","{item} ty"]},
+  {"by":"other","say":["gimme","lucky","share","can i have it","hax"]},
+  {"by":"opener","chance":0.6,"say":["no","lol no","mine","get ur own"]}]},
+{"id":"good_drop","on":"loot","turns":[
+  {"by":"opener","when":{"item":["usable"],"range":{"tier":[8,14]}},"say":["{item} finally","ooh {item}","{item}!","yes {item}"]},
+  {"by":"other","say":["nice","trash","not bad","t{tier} pfft","so jelly"]}]},
+{"id":"wrong_class","on":"loot","turns":[
+  {"by":"opener","when":{"item":["useless"],"range":{"tier":[6,14]}},"say":["{item} on a {class}","{item}.. im a {class}","{item} great cant even use it"]},
+  {"by":"other","when":{"item":["usable"]},"say":["ill take it","i can use that","that has my name on it"]},
+  {"by":"opener","chance":0.7,"say":["lol nice try","what do i get","nah","for free? no"]}]},
+{"id":"untiered_drop","on":"loot","turns":[
+  {"by":"opener","when":{"item":["untiered"]},"say":["omg {item}","{item}!!!","no way {item}","{item} omfg"]},
+  {"by":"other","say":["wtf","hax","omg","reported","so lucky"]},
+  {"by":"third","chance":0.6,"say":["where","??","pics","i hate u"]}]},
+{"id":"junk_drop","on":"loot","turns":[
+  {"by":"opener","when":{"range":{"tier":[0,3],"level":[10,20]}},"chance":0.4,"say":["t{tier} ty game","{item} wow","{item}.. so rich now"]},
+  {"by":"other","say":["pro loot","dont spend it all","jackpot"]}]},
+{"id":"mourning","on":"death","turns":[
+  {"by":"opener"},{"by":"other","chance":0.6},{"by":"third","chance":0.5},{"by":"opener","chance":0.4}]},
+{"id":"mourning_two","on":"death","turns":[
+  {"by":"opener"},{"by":"other","chance":0.6},{"by":"opener","chance":0.5},{"by":"other","chance":0.4}]},
+{"id":"low_hp","on":"close_call","turns":[
+  {"by":"opener","when":{"range":{"hp":[1,80]}},"say":["{hp} hp lol","{hp} hp..","omg {hp} hp","saw {hp} hp there"]},
+  {"by":"other","say":["pro","living dangerously","nexus next time","so brave","lol nub"]},
+  {"by":"opener","chance":0.5,"say":["skill","all planned","lag","shh"]}]},
+{"id":"phew","on":"close_call","turns":[
+  {"by":"opener","chance":0.6,"say":["almost died","that was close","nope nope nope","my heart","phew"]}]},
+{"id":"boss_down","on":"boss_down","turns":[
+  {"by":"opener","say":["{boss} down","bye {boss}","ez {boss}","gg {boss}"]},
+  {"by":"other","say":["loot?","gj","finally","next","ez"]}]},
+{"id":"bored_nexus","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["nexus"],"range":{"minutes":[2,120]}},"say":["so bored","{minutes} min in nexus lol","nexus sim","bored"]},
+  {"by":"other","say":["go play then","go outside","same","ur bored bc ur here"]},
+  {"by":"opener","chance":0.6,"say":["nah","later","lazy","its dangerous out there"]}]},
+{"id":"few_more_pots","on":"quiet","turns":[
+  {"by":"opener","when":{"range":{"need_count":[1,9]}},"say":["{need_count} more {need}","ugh {need_count} {need} left","just {need_count} {need} to go"]},
+  {"by":"other","say":["then what","buy it","almost","farm it lazy"]},
+  {"by":"opener","chance":0.6,"say":["with what money","im poor","then i die prob","lol"]}]},
+{"id":"stat_contest","on":"quiet","turns":[
+  {"by":"opener","when":{"range":{"maxed":[0,4]}},"say":["{maxed}/8 lol","{maxed}/8 one day","only {maxed}/8"]},
+  {"by":"other","when":{"range":{"my_maxed":[1,8]}},"say":["{my_maxed}/8 here","im {my_maxed}/8"]},
+  {"by":"opener","chance":0.7,"say":["who asked","no life","cool story","dont die then"]}]},
+{"id":"no_pots","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["realm","dungeon"],"range":{"pots":[0,0]}},"say":["0 pots lol","no hp pots yolo","out of hp pots"]},
+  {"by":"other","say":["rip in advance","so brave","buy some cheapskate","ur gonna die"]},
+  {"by":"opener","chance":0.5,"say":["prob","nah","watch me"]}]},
+{"id":"slow_gods","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["godlands"]},"say":["no bags at all","come on gods","this is slow","drop something pls"]},
+  {"by":"other","say":["shoot more","patience","ur scaring them","shh theyll hear u"]}]},
+{"id":"class_regret","on":"quiet","turns":[
+  {"by":"opener","when":{"range":{"level":[5,20]}},"say":["why am i {class}","{class} is so bad","{class} needs a buff"]},
+  {"by":"other","say":["its not the class","reroll","learn 2 aim","{class} is fine ur bad"]},
+  {"by":"opener","chance":0.6,"say":["harsh","ok mr {my_level}","lol true","whatever {other}"]}]},
+{"id":"full_pack","on":"full_pack","turns":[
+  {"by":"opener","chance":0.7,"say":["inv full","so full","no space","bag full of junk"]},
+  {"by":"other","say":["hoarder","throw it","drop the junk","vault exists"]},
+  {"by":"opener","chance":0.6,"say":["i need all of it","no its mine","its not junk"]}]},
+{"id":"drank_potion","on":"drank","turns":[
+  {"by":"opener","when":{"range":{"drank_left":[1,60]}},"say":["mmm {drank}","{drank_left} more {drank}","glug","+{drank}"]},
+  {"by":"other","say":["wouldve sold it","tasty","dont waste it by dying","drunk"]}]},
+{"id":"maxed_stat","on":"drank","turns":[
+  {"by":"opener","when":{"range":{"drank_left":[0,0],"maxed":[1,7]}},"say":["{drank} maxed","maxed {drank}!!","done with {drank}","{maxed}/8"]},
+  {"by":"other","say":["gz","nice","now u die","gz {name}"]},
+  {"by":"opener","chance":0.5,"say":["dont jinx it","shhh","ty"]}]},
+{"id":"eight_of_eight","on":"drank","turns":[
+  {"by":"opener","when":{"range":{"maxed":[8,8]}},"say":["8/8","8/8!!!!","8/8 omg im done"]},
+  {"by":"other","say":["no way","holy","gz {name}","pro"]},
+  {"by":"third","chance":0.7,"say":["now retire","dont take it outside","gz","can i have it"]},
+  {"by":"opener","chance":0.5,"say":["straight to vault","never leaving nexus again","ty ty"]}]},
+{"id":"lost_twenty","on":"reborn","turns":[
+  {"by":"opener","when":{"range":{"old_level":[20,20]}},"say":["there goes my {old_class}","rip my {old_class}","lost my 20 {old_class}","bye {old_class}"]},
+  {"by":"other","say":["how","rip","lol how","unlucky"]},
+  {"by":"opener","chance":0.7,"say":["dont ask","lag","im fine"]}]},
+{"id":"start_over","on":"reborn","turns":[
+  {"by":"opener","when":{"range":{"level":[1,10],"old_level":[5,20]}},"say":["lvl {level} again","back to {level}","{old_level} to {level} lol","new {class} i guess"]},
+  {"by":"other","say":["pirate cave time","welcome back nub","gl","dont die"]}]},
+{"id":"pirate_cave","on":"portal","turns":[
+  {"by":"opener","when":{"is":{"dungeon":["pc"]}},"chance":0.4,"say":["wow a pirate cave","pc lol","pirates yarr"]},
+  {"by":"other","say":["so scary","legendary loot","bring 8/8s only"]}]},
+{"id":"harder_portal","on":"portal","turns":[
+  {"by":"opener","when":{"is":{"dungeon":["snake","abyss","udl","sprite","tomb","ot","lab"]}},"chance":0.6,"say":["ooh {dungeon}","omg {dungeon}","oh hey {dungeon}"]},
+  {"by":"other","say":["bring pots","u first","dibs","have fun dying"]}]},
+{"id":"admire_untiered","on":"gear_seen","turns":[
+  {"by":"opener","when":{"item":["untiered"]},"say":["{other} nice {item}","is that a {item}","omg {item}","{other} gimme ur {item}"]},
+  {"by":"other","chance":0.7,"say":["ty","no","dont touch","keep walking","ikr"]},
+  {"by":"opener","chance":0.4,"say":["just looking","rude","ok ok"]}]},
+{"id":"admire_tier","on":"gear_seen","turns":[
+  {"by":"opener","when":{"range":{"tier":[9,14]}},"chance":0.6,"say":["{item} rich guy","nice {item} {other}","{other} is loaded"]},
+  {"by":"other","chance":0.7,"say":["ty","jelly?","ik","lol poor"]}]},
+{"id":"doom_bow_wrong","on":"loot","turns":[
+  {"by":"opener","when":{"item":["useless"],"is":{"item":["doom bow"]}},"say":["doom bow. on my {class}","a doom bow and im {class}","doom bow dropped for a {class} lol","doom bow and me a {class}. cool"]},
+  {"by":"other","when":{"item":["usable"]},"say":["my {my_class} is crying","dont talk to me","i hate it here","im fine. totally fine"]},
+  {"by":"opener","chance":0.8,"say":["it looks great in my bag","might use it as a coat hanger","its so shiny tho","aw do u want to look at it"]},
+  {"by":"other","chance":0.6,"say":["stop","i will bite u","ur a monster","pure evil"]}]},
+{"id":"demon_blade_miss","on":"loot","turns":[
+  {"by":"opener","when":{"item":["usable"],"is":{"item":["demon blade"]}},"say":["demon blade!!","demon blade yesss","i got demon blade","demon blade"]},
+  {"by":"other","say":["enjoy missing","it shoots around the enemy","hits everything except the target","both shots miss lol"]},
+  {"by":"opener","chance":0.8,"say":["just stand closer","i hug bosses anyway","not from this close","range is for cowards"]}]},
+{"id":"stone_sword_rock","on":"loot","turns":[
+  {"by":"opener","when":{"is":{"item":["ancient stone sword"]}},"say":["ancient stone sword!!","ancient stone omg","stone sword at last","finally a stone sword"]},
+  {"by":"other","say":["congrats on ur rock","u found a rock","thats a rock on a stick","so its a rock"]}]},
+{"id":"prejudice_aim","on":"loot","turns":[
+  {"by":"opener","when":{"item":["usable"],"is":{"item":["staff of extreme prejudice"]}},"say":["extreme prejudice!!","{item} yesss","holy {item}","prejudice staff lets go"]},
+  {"by":"other","say":["finally a staff for ppl who cant aim","shoots everywhere just like u","perfect u never aimed anyway","good now u can miss in 10 directions"]}]},
+{"id":"tome_begging","on":"loot","turns":[
+  {"by":"opener","when":{"item":["usable"],"is":{"item":["spirit salve tome","t3 tome","tome of renewing","t5 tome","t6 tome","tome of purification","tome of holy protection"]}},"say":["{item} woo","got {item}","look a {item}","sweet {item}"]},
+  {"by":"other","say":["does it come with heals","so u will press space now","will this one heal ppl","cool now try using it"]},
+  {"by":"opener","chance":0.8,"say":["heals cost extra","say please","its for me not u","only for ppl who are nice"]},
+  {"by":"other","chance":0.5,"say":["pls","pretty please","ur the worst healer","im telling the other priests"]}]},
+{"id":"vit_condolences","on":"loot","turns":[
+  {"by":"opener","when":{"is":{"item":["vit"]}},"chance":0.7,"say":["vit","oh. vit","its vit","vit.. yay"]},
+  {"by":"other","say":["im sorry","my condolences","stay strong","thoughts are with u","be brave"]}]},
+{"id":"wis_could_be_vit","on":"loot","turns":[
+  {"by":"opener","when":{"is":{"item":["wis"]}},"chance":0.6,"say":["wis..","great. wis","all that for wis","wis i guess"]},
+  {"by":"other","say":["could be vit","at least its not vit","better than vit","still beats vit"]},
+  {"by":"opener","chance":0.7,"say":["dont say that word here","shh vit hears u","never say that again","language"]}]},
+{"id":"def_loud","on":"loot","turns":[
+  {"by":"opener","when":{"is":{"item":["def"]}},"say":["def!!!","deffff","def omfg","def baby"]},
+  {"by":"other","say":["u said that out loud","delete that quick","hide it before ppl see","never announce that"]},
+  {"by":"third","chance":0.7,"say":["too late","i saw that","we all heard","i took a pic"]},
+  {"by":"opener","chance":0.7,"say":["typo i meant vit","i said deaf","what def","nothing dropped move along"]}]},
+{"id":"life_pun","on":"loot","turns":[
+  {"by":"opener","when":{"is":{"item":["life"]}},"say":["life!!!!","an actual life pot","life omg my hands","i got life"]},
+  {"by":"other","say":["gz on finally getting a life","so now u have a life","first time u had a life","about time u got a life"]}]},
+{"id":"mana_melee","on":"loot","turns":[
+  {"by":"opener","when":{"is":{"item":["mana"],"class":["warrior","knight","paladin"]}},"say":["mana on my {class}","mana lol im {class}","mana. for a {class}","i got mana and im {class}"]},
+  {"by":"other","when":{"is":{"my_class":["wizard","priest","necromancer","mystic","sorcerer"]}},"say":["this hurts me physically","wasted on a {class}","u dont even use mana","what will u do with it"]},
+  {"by":"opener","chance":0.8,"say":["i like the taste","it makes me feel smart","im learning fireballs","more mana for yelling"]}]},
+{"id":"last_dex","on":"loot","turns":[
+  {"by":"opener","when":{"range":{"need_count":[1,1]},"is":{"item":["dex"],"need":["dex"]}},"say":["the last dex i need!!!","thats my last dex","last dex. this is it","1 dex left and i just got it"]},
+  {"by":"other","say":["drink it before u die","quick drink it","dont die holding it","why are u typing drink it"]},
+  {"by":"opener","chance":0.7,"say":["let me enjoy this","im nervous","savoring it","what if i drop it"]},
+  {"by":"other","chance":0.6,"say":["drink","i cant watch","ur killing me","this is how ppl die"]}]},
+{"id":"antique_drop","on":"loot","turns":[
+  {"by":"opener","when":{"range":{"tier":[0,2],"level":[20,20]}},"chance":0.4,"say":["lvl 20 and i get {item}","{item}. im lvl 20","thx for the t{tier} i guess","t{tier} at lvl 20 thx game"]},
+  {"by":"other","say":["its vintage","thats an antique","collectors item","very retro","oh wow retro gear"]}]},
+{"id":"too_young_for_it","on":"loot","turns":[
+  {"by":"opener","when":{"item":["usable"],"range":{"tier":[5,14],"level":[1,12]}},"say":["{item} at lvl {level} lol","lvl {level} and i got {item}","{item} already??","only lvl {level} and got {item}"]},
+  {"by":"other","when":{"range":{"my_level":[15,20]}},"say":["im lvl {my_level} and jealous of a lvl {level}","lvl {level}s shouldnt own that","that should be illegal at lvl {level}","a lvl {level} with that. sick game"]},
+  {"by":"opener","chance":0.8,"say":["try being lvl {level}","natural talent","ok grandpa","u had ur time"]}]},
+{"id":"ring_wedding","on":"loot","turns":[
+  {"by":"opener","when":{"is":{"item":["para hp","para mp","para atk","para def","para spd","para vit","para wis","para dex","exa hp","exa mp","exa atk","exa def","exa spd","exa vit","exa wis","exa dex"]}},"chance":0.8,"say":["{item} ring!","ooh shiny ring","{item} ring ring ring","look at my new ring"]},
+  {"by":"other","say":["when is the wedding","congrats on the wedding","aw whos getting married","so u finally proposed"]},
+  {"by":"opener","chance":0.8,"say":["ur not invited","im marrying the ring","private event","no plus ones"]}]},
+{"id":"chosen_by_bag","on":"loot","turns":[
+  {"by":"opener","when":{"item":["usable"],"range":{"tier":[7,14]}},"chance":0.7,"say":["{item} for me","get in my bag {item}","well hello {item}","{item} is mine now"]},
+  {"by":"other","when":{"item":["usable"]},"say":["that was meant for me","thats morally mine","i deserved that","my {my_class} needed that more"]},
+  {"by":"opener","chance":0.8,"say":["the bag chose me","loot knows who is better","destiny","take it up with the bag"]},
+  {"by":"third","chance":0.5,"say":["fight","1v1","kiss and make up","give it to me and no one cries"]}]},
+{"id":"honest_appraisal","on":"loot","turns":[
+  {"by":"opener","when":{"item":["untiered"]},"chance":0.6,"say":["{item}.. is that good","is {item} rare","is {item} worth anything","do ppl want {item}"]},
+  {"by":"other","say":["no its garbage give it","terrible. drop it here","trash ill get rid of it for u","worthless throw it at me"]},
+  {"by":"third","chance":0.8,"say":["lol","dont listen","scammer","lies"]},
+  {"by":"opener","chance":0.7,"say":["so its good got it","almost fell for it","hmmmm","thought so"]}]},
+{"id":"its_a_dress","on":"loot","turns":[
+  {"by":"opener","when":{"is":{"item":["robe of the adept","t7 robe","t8 robe","master robe","magus","moon robe","t12 robe","t13 robe"],"class":["warrior","knight","paladin"]}},"say":["a dress. great","ooh a dress","found a dress","{item}. so a dress"]},
+  {"by":"other","when":{"is":{"my_class":["wizard","priest","necromancer","mystic","sorcerer"]}},"say":["its a robe","robe","excuse me thats a robe","we call it a robe"]},
+  {"by":"opener","chance":0.8,"say":["it has a skirt","then why does it twirl","looks like a dress","ok princess"]},
+  {"by":"other","chance":0.6,"say":["its for battle","there is armor under it","i look great ok","its breezy"]}]},
+{"id":"heavy_lifting","on":"loot","turns":[
+  {"by":"opener","when":{"is":{"item":["mithril chainmail","mithril armor","dragonscale armor","desolation armor","veng armor","abby","acropolis armor"],"class":["wizard","priest","necromancer","mystic","sorcerer"]}},"say":["{item} weighs more than me","cant even lift this {item}","{item}? my back hurts","who can even walk in {item}"]},
+  {"by":"other","when":{"is":{"my_class":["warrior","knight","paladin"]}},"say":["do u even lift","try eating","skip the books do pushups","weak"]},
+  {"by":"opener","chance":0.8,"say":["i read books","i kill stuff from over here","brains over muscles","ok meat shield"]}]},
+{"id":"invisible_rogue","on":"loot","turns":[
+  {"by":"opener","when":{"is":{"item":["cloak of speed","t3 cloak","red agent","t5 cloak","t6 cloak","cloak of the planewalker"],"class":["rogue"]}},"say":["{item} hehe","nice a {item}","{item} time","{item} get"]},
+  {"by":"other","say":["who said that","did u hear something","i hear a rogue","is someone there"]},
+  {"by":"opener","chance":0.9,"say":["im right here","very funny","stop that im here","ur looking right at me"]},
+  {"by":"other","chance":0.7,"say":["must be the wind","this place is haunted","spooky","there it is again"]}]},
+{"id":"orb_dread","on":"loot","turns":[
+  {"by":"opener","when":{"item":["usable"],"is":{"item":["suspension orb","imprisonment orb","t3 orb","timelock","banishment orb","planefetter orb"]}},"say":["{item} heh","new orb guys","an orb for me","{item} >:)"]},
+  {"by":"other","say":["pls dont stasis everything","oh no more stasis","who gave the mystic an orb","can we take it away"]},
+  {"by":"opener","chance":0.8,"say":["space space space","i cant help it","stasis for everyone","u will wait and u will like it"]}]},
+{"id":"prism_twin","on":"loot","turns":[
+  {"by":"opener","when":{"item":["usable"],"is":{"item":["deception prism","illusion prism","t3 prism","prism of figments","prism of phantoms","t6 prism","ghostly prism"]}},"say":["{item} for my trickster","yess {item}","{item} trick time","ooo {item}"]},
+  {"by":"other","say":["gz to both of u","which one of u got it","does ur clone get half","who gets to hold it u or the clone"]},
+  {"by":"opener","chance":0.8,"say":["he wants it all","my clone says no comment","dont talk to my clone","he does all the work"]}]},
+{"id":"whose_skull","on":"loot","turns":[
+  {"by":"opener","when":{"item":["usable"],"is":{"item":["t2 skull","soul siphon skull","etap","lifedrinker skull","bloodsucker skull","cracked skull","skull of endless torment"]}},"say":["new skull hehe","a head. nice","skull get","ooh a skull"]},
+  {"by":"other","say":["whose head is that","who was that","ew does it have a name","poor guy who was he"]},
+  {"by":"opener","chance":0.9,"say":["steve","a guy who asked too much","my old healer","shh hes sleeping"]}]},
+{"id":"poison_sip","on":"loot","turns":[
+  {"by":"opener","when":{"item":["usable"],"is":{"item":["spider venom","pit viper poison","stingray poison","felwasp toxin","nightwing venom","t6 poison"]}},"say":["mm {item}","fresh {item}","{item} smells good","{item} looks tasty"]},
+  {"by":"other","say":["dont drink it","thats not a pot","not the drinking kind","pls dont taste it"]},
+  {"by":"opener","chance":0.8,"say":["oops","just a sip","tastes green","but its so green"]}]},
+{"id":"sudden_friends","on":"loot","turns":[
+  {"by":"opener","when":{"is":{"item":["dirk of cronus","shield of ogmur","helm of the juggernaut","amulet of resurrection","crown","doom bow","ring of the pyramid","tome of holy protection"]}},"say":["holy crap {item}","{item} !!!!!","i cant breathe {item}","is this real. {item}"]},
+  {"by":"other","say":["hi best friend","we r friends right","u were always my favorite","did i ever say i like u"]},
+  {"by":"opener","chance":0.9,"say":["who are u","do i know u","sorry who is this","i dont talk to poor ppl"]},
+  {"by":"other","chance":0.8,"say":["money changed u","so thats how it is","fame changed u already","wow. ok"]}]},
+{"id":"pet_hippo","on":"loot","turns":[
+  {"by":"opener","when":{"is":{"item":["hippo"]}},"say":["hippo!","got a hippo","hippooo","i has hippo"]},
+  {"by":"other","say":["does it bite","can i pet it","is it friendly","is it safe"]},
+  {"by":"opener","chance":0.9,"say":["he ate the last guy who asked","depends how he slept","hes had a rough week","only if ur a wizard"]}]},
+{"id":"who_is_abby","on":"loot","turns":[
+  {"by":"opener","when":{"is":{"item":["abby"]}},"say":["abby!!","abby <3","abby finally","i got abby"]},
+  {"by":"other","say":["who is abby","does ur mom know about abby","aw hows she doing","since when do u know girls"]},
+  {"by":"opener","chance":0.9,"say":["shes t12","shes very defensive","she protects me","she is made of metal"]}]},
+{"id":"rage_issues","on":"loot","turns":[
+  {"by":"opener","when":{"is":{"item":["rage"]}},"say":["rage!!!","so much rage","got rage","rage at last"]},
+  {"by":"other","say":["calm down","breathe","ok angry guy","let it out"]},
+  {"by":"opener","chance":0.9,"say":["its a dagger","the dagger","im calm. its a dagger","dagger. its called rage"]},
+  {"by":"other","chance":0.6,"say":["sure it is","u dont sound calm","thats what angry ppl say","put the dagger down then"]}]},
+{"id":"game_hates_me","on":"loot","turns":[
+  {"by":"opener","when":{"item":["useless"],"range":{"tier":[5,14]}},"chance":0.5,"say":["does the game know im {class}","ah yes {item}. classic {class} gear","this game hates {class}s","{item}. very funny game"]}]},
+{"id":"poor_kid","on":"loot","turns":[
+  {"by":"opener","when":{"item":["useless"],"range":{"tier":[3,14]}},"chance":0.7,"say":["cant even wear {item}","my {class} cant use {item}","{item} does nothing for me","{item} is useless on a {class}"]},
+  {"by":"other","when":{"item":["usable"],"range":{"my_level":[1,12]}},"say":["pls im lvl {my_level}","im lvl {my_level} and poor pls","pls sir i am a small {my_class}","spare gear for a lvl {my_level}"]},
+  {"by":"opener","chance":0.9,"say":["get a job","suffering builds character","no begging at my bag","try being rich"]},
+  {"by":"other","chance":0.7,"say":["i am a child","wow ok","i hope it breaks","ill remember this at lvl 20"]}]},
+{"id":"pot_hoarder","on":"full_pack","turns":[
+  {"by":"opener","when":{"range":{"pots":[6,8]}},"chance":0.8,"say":["inv full and {pots} of it is hp pots","{pots} hp pots and no space","why is my bag {pots} hp pots","no space bc of {pots} hp pots"]},
+  {"by":"other","say":["u ok","planning a party","who hurt u","expecting a war"]}]},
+{"id":"loot_over_life","on":"full_pack","turns":[
+  {"by":"opener","when":{"range":{"pots":[0,0]}},"chance":0.8,"say":["full bag and 0 hp pots","no space and not one hp pot","inv full. hp pots: 0","room for everything but hp pots"]},
+  {"by":"other","say":["u will die rich","great packing","priorities","at least ur grave will be fancy"]}]},
+{"id":"drop_what","on":"full_pack","turns":[
+  {"by":"opener","chance":0.8,"say":["what do i drop","cant decide what to throw","something has to go but what","help what do i throw out"]},
+  {"by":"other","say":["ur weapon","all of it. start over","the best thing obviously","whatever u love most"]},
+  {"by":"opener","chance":0.8,"say":["worst advice ever","very helpful","why do i ask u ppl","thx i feel worse"]},
+  {"by":"other","chance":0.6,"say":["anytime","np","im here all week","ur welcome"]}]},
+{"id":"noob_sticks","on":"full_pack","turns":[
+  {"by":"opener","when":{"range":{"level":[1,7]}},"say":["full bag at lvl {level}","lvl {level} and no space lol","how is my inv full at lvl {level}","no room left and im lvl {level}"]},
+  {"by":"other","say":["bc u kept every stick","let go of the sticks","its all sticks isnt it","no one needs that many sticks"]}]},
+{"id":"robe_pockets","on":"full_pack","turns":[
+  {"by":"opener","when":{"is":{"class":["wizard","priest","necromancer","mystic","sorcerer"]}},"chance":0.7,"say":["why only 8 slots","8 slots is a joke","who decided 8 slots","i need more than 8 slots"]},
+  {"by":"other","say":["use ur pockets","put it in ur pockets","dont u have pockets","what about ur pockets"]},
+  {"by":"opener","chance":0.9,"say":["robes dont have pockets","what pockets","its a robe where","i wear a robe genius"]},
+  {"by":"other","chance":0.6,"say":["under the hat","sleeves","try the hat","sucks to be u"]}]},
+{"id":"rogue_pockets","on":"full_pack","turns":[
+  {"by":"opener","when":{"is":{"class":["rogue"]}},"chance":0.8,"say":["cant fit any more stuff","pockets full hehe","no more room in the cloak","cloak is stuffed"]},
+  {"by":"other","say":["everyone check ur stuff","wheres my ring","hey thats my wallet","is any of it urs"]},
+  {"by":"opener","chance":0.9,"say":["finders keepers","u cant prove anything","it fell in there","no refunds"]}]},
+{"id":"gods_pause","on":"full_pack","turns":[
+  {"by":"opener","when":{"place":["godlands"]},"say":["ok gods thats enough","gods pls im full","pause the gods im full","no more bags gods im full"]},
+  {"by":"other","say":["dont listen gods","more for us then","keep going gods","faster gods"]}]},
+{"id":"storage_service","on":"full_pack","turns":[
+  {"by":"opener","chance":0.8,"say":["not one free slot","cant carry any more","nowhere to put anything","bag wont close"]},
+  {"by":"other","say":["friends hold stuff for friends","i offer storage","need a mule? im honest","my bag is very safe"]},
+  {"by":"opener","chance":0.9,"say":["and ill never see it again","sounds like stealing","that is called stealing","nice try thief"]},
+  {"by":"other","chance":0.7,"say":["its long term storage","stealing is a strong word","only a small fee","99% honest"]}]},
+{"id":"try_not_dying","on":"gear_seen","turns":[
+  {"by":"opener","when":{"range":{"tier":[8,14],"level":[5,20]}},"chance":0.8,"say":["how do i get {item}","{other} how do ppl get {item}","where does one get {item}","whats the trick to get {item}"]},
+  {"by":"other","say":["have u tried not dying","step 1 dont die","it helps to not die","easy just never die"]}]},
+{"id":"low_level_rich","on":"gear_seen","turns":[
+  {"by":"opener","when":{"range":{"level":[12,20],"tier":[5,14]}},"say":["how did u get {item}","who gave u {item}","{other} where is that {item} from","{item}?? how"]},
+  {"by":"other","when":{"range":{"my_level":[1,10]}},"say":["idk im lvl {my_level}","im lvl {my_level} dont ask me","secret. im also lvl {my_level}","lol im only lvl {my_level}"]}]},
+{"id":"worth_less","on":"gear_seen","turns":[
+  {"by":"opener","when":{"range":{"tier":[10,14]}},"chance":0.7,"say":["{item} costs more than my whole {class}","my {class} is worth less than ur {item}","ur {item} could buy 3 of me","if i sold my {class} i couldnt get {item}"]},
+  {"by":"other","say":["thats not saying much","i can tell","yeah it shows","dont be sad be richer"]},
+  {"by":"opener","chance":0.8,"say":["my {class} heard that","he can hear u u know","right in front of my {class}","now my {class} is sad"]}]},
+{"id":"medal_sport","on":"gear_seen","turns":[
+  {"by":"opener","when":{"is":{"item":["gold medal","silver medal","bronze medal"]}},"say":["{other} whats the medal for","what sport is that medal","a medal? in what","how do u even get a medal"]},
+  {"by":"other","say":["dying","nexusing","standing in nexus","falling in lava","drinking pots"]}]},
+{"id":"fake_goods","on":"gear_seen","turns":[
+  {"by":"opener","when":{"item":["untiered"]},"chance":0.7,"say":["that {item} is fake","no way thats a real {item}","{item}? looks painted","nice cardboard {item}"]},
+  {"by":"other","say":["come smell it","the gods fell for it","100% real i licked it","ur face is fake"]},
+  {"by":"opener","chance":0.8,"say":["still fake","i see glue","price tag is still on","my cousin has a realer one"]}]},
+{"id":"doom_bow_loading","on":"gear_seen","turns":[
+  {"by":"opener","when":{"is":{"item":["doom bow"]}},"say":["has that doom bow fired yet","did ur doom bow shoot yet","{other} shoot the doom bow already","does that doom bow even work"]},
+  {"by":"other","say":["any minute now","its loading","soon","dont rush it"]},
+  {"by":"opener","chance":0.8,"say":["i grew a beard","my kids have kids now","wake me up","its been years"]}]},
+{"id":"understudy","on":"gear_seen","turns":[
+  {"by":"opener","when":{"item":["usable"],"is":{"item":["t3 spell","dsphere","magic nova spell","t6 spell","tome of renewing","t5 tome","t6 tome","golden shield","mithril shield","colossus shield","golden helm","steel helm","t6 helm","magesteel","golden quiver","t6 quiver","t4 seal","t5 seal","t6 seal","red agent","t5 cloak","t6 cloak","etap","lifedrinker skull","bloodsucker skull","demonhunter","dstalker","giantcatcher trap","timelock","banishment orb","planefetter orb","skybolts","scepter of storms","felwasp toxin","nightwing venom","t6 poison","prism of figments","prism of phantoms","t6 prism","t4 scepter"]}},"say":["{other} im the {class} here","only room for one {class} here","i was the cool {class} until u","im the best {class} here not u"]},
+  {"by":"other","say":["ur my assistant","backup {class}","in that gear? lol","lol ok intern"]},
+  {"by":"opener","chance":0.8,"say":["its not about gear","gear isnt everything","skill > gear","skill beats gear"]},
+  {"by":"other","chance":0.7,"say":["thats what ppl without gear say","said no one with gear","keep telling urself that","cute"]}]},
+{"id":"ugly_on_you","on":"gear_seen","turns":[
+  {"by":"opener","when":{"item":["untiered"]},"chance":0.6,"say":["{item} doesnt suit u","{item} is so ugly on u","{item} makes u look fat","{item}? on u? yikes"]},
+  {"by":"other","say":["thats jealousy","someones jealous","jealous much","sounds jealous"]},
+  {"by":"opener","chance":0.9,"say":["yes","very","obviously","so much it hurts"]}]},
+{"id":"lag_threat","on":"gear_seen","turns":[
+  {"by":"opener","when":{"is":{"item":["crown","dirk of cronus","shield of ogmur","helm of the juggernaut","amulet of resurrection","doom bow","demon blade","ancient stone sword","crystal sword","spirit dagger","ghostly prism","seal of blasphemous prayer","cloak of the planewalker","quiver of thunder","orb of conflict","prism of dancing swords","skull of endless torment","tome of holy protection","tome of purification","spectral cloth armor","coral silk armor","ring of the pyramid","ring of the sphinx","ring of the nile","robe of the mad scientist","thousand shot"]}},"chance":0.6,"say":["shame if u lagged with that {item}","hope ur internet likes that {item}","{item}.. one dc and its gone","imagine a dc with that {item}"]},
+  {"by":"other","say":["dont even joke","take that back","delete that","u will jinx me"]},
+  {"by":"opener","chance":0.8,"say":["im just saying","did u feel that lag","its getting laggy","anyway stay safe"]}]},
+{"id":"chicken_weapon","on":"gear_seen","turns":[
+  {"by":"opener","when":{"is":{"item":["chicken leg"]}},"say":["is that a chicken","are u fighting with chicken","{other} why the chicken","ur holding a chicken"]},
+  {"by":"other","say":["its a chicken of doom","its a legendary chicken","dont insult the chicken","this chicken has killed"]},
+  {"by":"opener","chance":0.9,"say":["im hungry now","does it come with fries","u gonna finish that","i feel bad for the gods"]}]},
+{"id":"unstoppable","on":"loot","turns":[
+  {"by":"opener","when":{"item":["usable"],"range":{"tier":[1,4],"level":[1,10]}},"chance":0.6,"say":["{item}. i am unstoppable now","fear me i have {item}","{item}. call me oryx","nobody can stop me and my {item}"]}]},
+{"id":"none_for_you","on":"loot","turns":[
+  {"by":"opener","when":{"item":["stat_potion"]},"chance":0.5,"say":["one {item} for me none for u","{item}. dont mind if i do","oops {item} fell in my bag","{item}? what {item}"]}]},
+{"id":"bag_addict","on":"full_pack","turns":[
+  {"by":"opener","chance":0.6,"say":["why do i pick everything up","i have a problem with bags","i cant say no to a bag","look at all this stuff i own"]}]},
+{"id":"mugging","on":"gear_seen","turns":[
+  {"by":"opener","when":{"item":["usable"],"range":{"tier":[8,14]}},"chance":0.6,"say":["{other} hand over the {item} slowly","{item} or ur life","drop the {item} and nobody gets hurt","this is a robbery. {item} pls"]}]},
+{"id":"ding_no_gz","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[4,18]}},"chance":0.4,"say":["lvl {level} guys","hey im lvl {level} now","lvl {level} everyone","guys lvl {level}","psst im lvl {level}"]},
+  {"by":"opener","chance":0.7,"say":["no gz?","ok nobody cares","tough crowd","not even 1 gz","hello??"]},
+  {"by":"other","chance":0.7,"say":["do it again i missed it","saving it for 20","gz isnt free","we saw","ask again at 20"]}]},
+{"id":"ding_applause","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[3,19]}},"chance":0.3,"say":["{level} hold ur applause","{level} thank u thank u","{level}. no autographs","{level} pls stay calm","gz me on {level}"]}]},
+{"id":"ding_rounding","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[3,8]}},"chance":0.5,"say":["{level} so basically 20","{level}, almost 20","{level}.. 20 any minute now","lvl {level} aka nearly 20"]},
+  {"by":"other","say":["thats not how numbers work","did u skip math","count again","so {level}"]},
+  {"by":"opener","chance":0.5,"say":["i round up","close enough","dont ruin this","numbers r opinions"]}]},
+{"id":"ding_two","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[2,2]}},"chance":0.5,"say":["2. watch out oryx","lvl 2 oryx is so dead","2!! where is oryx","oryx i am lvl 2 now"]},
+  {"by":"other","say":["someone warn oryx","oryx is shaking","he just moved castle","poor oryx"]},
+  {"by":"third","chance":0.4,"say":["wait till he hits 3","3 is when it gets real","stop encouraging it","oryx was 2 once"]}]},
+{"id":"ding_nineteen","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[19,19]}},"say":["19 nobody breathe","19 omg im shaking","19.. nobody touch me","19!! so nervous"]},
+  {"by":"other","say":["everyone dies at 19","19 is cursed","thats when it gets u","19 is the lag level"]},
+  {"by":"opener","chance":0.7,"say":["y would u type that","delete that","unsay it","la la la la"]}]},
+{"id":"ding_no_aim","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[7,19]},"place":["realm","dungeon"]},"chance":0.4,"say":["{level} didnt even aim","{level} just holding click","{level} with my eyes closed","{level} one hand on the chips"]},
+  {"by":"other","say":["we noticed","it shows","explains a lot","we can tell"]}]},
+{"id":"ding_grandpa","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[2,9]}},"chance":0.5,"say":["{level}!! im so strong now","{level} fear me","{level} nobody can stop me","omg {level} im huge"]},
+  {"by":"other","when":{"range":{"my_level":[15,20]}},"say":["cute im lvl {my_level}","im lvl {my_level} but ok","{my_level} here","call me at {my_level}"]},
+  {"by":"opener","chance":0.7,"say":["ok grandpa","nobody asked grandpa","didnt ask","how old r u"]}]},
+{"id":"ding_lost_kid","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[4,14]},"place":["godlands"]},"say":["{level} in godlands lol","godlands at {level} dont tell mom","ding {level} in godlands","{level} up here is fine right"]},
+  {"by":"other","say":["who brought the kid","beach is that way","is ur mom here","kid r u lost"]},
+  {"by":"opener","chance":0.7,"say":["i live here now","xp is xp","medusa is nice","im big for my age"]}]},
+{"id":"ding_tutorial_over","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[20,20],"maxed":[0,0]}},"say":["20 i did it","20!! done","20 i beat the game","20 gg"]},
+  {"by":"other","say":["that was the tutorial","ok now 8 stats","congrats ur {maxed}/8","ok now it starts"]},
+  {"by":"opener","chance":0.7,"say":["wheres the ending","can i be 19 again","i want to speak to oryx","uninstall"]}]},
+{"id":"ding_how_long","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[20,20]}},"say":["20. how long till i lose it","20! so when do i die","20, how long do i have","20 how long will this last"]},
+  {"by":"other","say":["10 min","till the next lag","not long","till dinner"]},
+  {"by":"third","chance":0.6,"say":["thats generous","ur being nice","less","i say 5 min"]},
+  {"by":"opener","chance":0.5,"say":["i can hear u","im right here","thx guys","wow ok"]}]},
+{"id":"ding_mom","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[20,20]}},"chance":0.6,"say":["mom!! 20!!","mom im lvl 20","mom come look im lvl 20","omg mom 20"]},
+  {"by":"other","chance":0.8,"say":["ur mom says gz","ur mom says bed","she says u adopted","mom says get a job"]}]},
+{"id":"ding_priest","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[6,19]},"is":{"class":["priest"]}},"chance":0.6,"say":["{level} on priest is like 40","priest {level} = hard work","{level} priest. hardest class","do u know how long {level} takes on priest"]},
+  {"by":"other","say":["u just stand there","u follow ppl n glow","priest is free xp","u hold space"]},
+  {"by":"opener","chance":0.8,"say":["remember that at 10 hp","heal urself then","and u beg for it","ur off the heal list"]}]},
+{"id":"ding_wall","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[5,20]},"is":{"class":["knight"]}},"chance":0.6,"say":["knight {level} basically a wall","{level} knight. cant be moved","knight {level} hit me i dare u","{level} knight nothing hurts"]},
+  {"by":"other","when":{"is":{"my_class":["wizard","priest","necromancer","mystic","sorcerer","archer","huntress"]}},"say":["can i stand behind u","ok stand in front of me","be my wall","dont move im behind u"]},
+  {"by":"opener","chance":0.7,"say":["wall costs extra","do i look like a tree","rent is due","get ur own knight"]}]},
+{"id":"ding_rogue","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[4,20]},"is":{"class":["rogue"]}},"chance":0.6,"say":["rogue {level} and nobody saw","{level} rogue. like a shadow","rogue {level} u never see me","{level}. silent. rogue."]},
+  {"by":"other","say":["who said that","did u hear something","huh? whos there","must be the wind"]}]},
+{"id":"ding_soup","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[4,20]},"is":{"class":["assassin"]}},"chance":0.7,"say":["assassin {level} silent death","{level} assassin from the shadows","assassin {level} sleep w one eye open","{level} assassin. so deadly"]},
+  {"by":"other","say":["u throw soup","soup guy","arent u the soup class","u literally throw soup"]},
+  {"by":"opener","chance":0.8,"say":["its poison!!","deadly soup","its not soup","want some"]}]},
+{"id":"ding_sorc","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[4,20]},"is":{"class":["sorcerer"]}},"chance":0.7,"say":["sorc {level}","{level} on sorc","my sorc is {level}","sorcerer {level} yay"]},
+  {"by":"other","say":["wait ppl play sorc","omg an actual sorc","so thats what a sorc looks like","i thought sorc was a myth"]},
+  {"by":"opener","chance":0.7,"say":["theres like 2 of us","bzzt","someone has to","we dont get out much"]}]},
+{"id":"ding_legolas","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[5,20]},"is":{"class":["archer"]}},"chance":0.7,"say":["archer {level} eat it legolas","{level} archer. legolas who","archer {level} better than legolas","{level} archer legolas can retire"]},
+  {"by":"other","say":["legolas hits stuff","legolas aims first","legolas looks where he shoots","legolas would cry"]},
+  {"by":"opener","chance":0.7,"say":["he has a stunt guy","he never met medusa","movies arent real","his bow is prob t12"]}]},
+{"id":"ding_huntress","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[4,20]},"is":{"class":["huntress"]}},"chance":0.7,"say":["huntress {level}","{level} huntress","{level} on huntress woo","my huntress is {level}"]},
+  {"by":"other","say":["so an archer","isnt that just archer","nice archer","archer w a ponytail"]},
+  {"by":"opener","chance":0.8,"say":["i have traps!!","traps. hello","archer wishes","say that near my trap"]}]},
+{"id":"ding_paladin","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[4,20]},"is":{"class":["paladin"]}},"chance":0.7,"say":["paladin {level} i do it all","{level} paladin. whole team in 1 guy","paladin {level} heals n hits n buffs","{level} pally does everything"]},
+  {"by":"other","when":{"is":{"my_class":["priest","warrior","knight"]}},"say":["so half a {my_class}","like a {my_class} but worse","a {my_class} that cant decide","discount {my_class}"]},
+  {"by":"opener","chance":0.7,"say":["u sound threatened","u wish","jealous {other}?","and i look better"]}]},
+{"id":"ding_bathrobe","on":"level_up","turns":[
+  {"by":"opener","when":{"range":{"level":[8,20]},"is":{"class":["wizard","necromancer","mystic"]}},"chance":0.5,"say":["{level} and still 2 shot","{level} in a bathrobe","{level} n everything hurts","{level} and still so squishy"]},
+  {"by":"other","when":{"is":{"my_class":["warrior","knight","paladin"]}},"say":["try metal","wear actual armor","buy a shirt","this is why i wear steel"]},
+  {"by":"opener","chance":0.7,"say":["metal is itchy","doesnt match my staff","but the robe is comfy","ew no"]}]},
+{"id":"drank_vit","on":"drank","turns":[
+  {"by":"opener","when":{"is":{"drank":["vit"]}},"say":["vit. dont laugh","yes i drank vit","ok i drank a vit","vit down the hatch"]},
+  {"by":"other","say":["why","who drinks vit","u ok?","is this a cry for help"]},
+  {"by":"opener","chance":0.7,"say":["it was right there","i like the taste","someone has to love it","it looked lonely"]}]},
+{"id":"drank_spd","on":"drank","turns":[
+  {"by":"opener","when":{"is":{"drank":["spd"]},"range":{"drank_left":[1,60]}},"say":["spd!! zoom","im so fast now","zoom zoom","spd. try n catch me"]},
+  {"by":"other","say":["its 1 spd","i cant tell","crabs r faster","u look the same speed"]},
+  {"by":"opener","chance":0.7,"say":["too fast cant hear u","cant hear u over the wind","ur just slow at looking","say that when u catch me"]}]},
+{"id":"maxed_spd","on":"drank","turns":[
+  {"by":"opener","when":{"is":{"drank":["spd"]},"range":{"drank_left":[0,0]}},"say":["max spd cya nerds","spd maxed im sonic","maxed spd eat dust","max spd nobody can catch me"]},
+  {"by":"other","say":["now u die faster","great ull die first now","now u run into bullets quicker","now u hit walls harder"]}]},
+{"id":"drank_def_paper","on":"drank","turns":[
+  {"by":"opener","when":{"is":{"drank":["def"],"class":["wizard","priest","necromancer","mystic","sorcerer"]}},"say":["def on a {class} hehe","tank {class}","armored {class}","{class} but tanky"]},
+  {"by":"other","say":["ur still paper","so cardboard","laminated paper","wet paper at best"]}]},
+{"id":"drank_dex","on":"drank","turns":[
+  {"by":"opener","when":{"is":{"drank":["dex"]}},"say":["dex!! pew pew","pewpewpew","dex. i shoot so fast","so many bullets now"]},
+  {"by":"other","say":["now u miss faster","same aim tho","more misses per second","can u aim faster too"]},
+  {"by":"opener","chance":0.7,"say":["1 of them will hit","quantity","thats the strategy","aim doesnt come in pots"]}]},
+{"id":"drank_wis","on":"drank","turns":[
+  {"by":"opener","when":{"is":{"drank":["wis"]}},"say":["wis. ask me anything","so wise now ask me stuff","i know everything now. ask","wis!! any questions"]},
+  {"by":"other","say":["whats 7x8","where do socks go","why is the sky blue","who wins oryx or 100 sheep"]},
+  {"by":"opener","chance":0.9,"say":["next question","not that wise","thats a max wis question","i said wise not smart"]},
+  {"by":"other","chance":0.6,"say":["refund the pot","what a waste","so it doesnt work","shouldve sold it"]}]},
+{"id":"drank_mana","on":"drank","turns":[
+  {"by":"opener","when":{"is":{"drank":["mana"],"class":["warrior","knight","rogue","archer","paladin","assassin"]}},"say":["mana on a {class} yes","{class} drinks mana","yes i put mana on a {class}","mana {class} here"]},
+  {"by":"other","say":["what for","y tho","to do what","who told u to do that"]},
+  {"by":"opener","chance":0.8,"say":["space bar","i like the blue one","so i can press space more","science"]}]},
+{"id":"drank_life","on":"drank","turns":[
+  {"by":"opener","when":{"is":{"drank":["life"]}},"say":["drank a whole life","there goes a life pot","yes i drank the life","glug. that was a life"]},
+  {"by":"other","say":["couldve sold that!!","noooooo","do u know what thats worth","i cant look"]},
+  {"by":"opener","chance":0.8,"say":["i was thirsty","tastes expensive","id do it again","im worth it"]}]},
+{"id":"drank_far_to_go","on":"drank","turns":[
+  {"by":"opener","when":{"range":{"drank_left":[12,60]}},"chance":0.8,"say":["only {drank_left} {drank} left lol","1 down {drank_left} {drank} to go","just {drank_left} {drank} after this","{drank}! {drank_left} to go.."]},
+  {"by":"other","say":["see u in 2020","done by 2020 ez","ull be 40","so like 8 years"]},
+  {"by":"opener","chance":0.7,"say":["my kids can finish it","its going in my will","ill be dead way b4","i have no plans"]}]},
+{"id":"drank_one_left","on":"drank","turns":[
+  {"by":"opener","when":{"is":{"drank":["life","mana","att","def","spd","dex","wis"]},"range":{"drank_left":[1,1]}},"say":["1 more {drank}!!!","one {drank} left!!","so close 1 {drank}","1 {drank} left argh"]},
+  {"by":"other","say":["enjoy ur next 40 vit","now its only vit","gods know. its vit from now on","watch u get vit"]},
+  {"by":"opener","chance":0.7,"say":["i hate vit","dont say vit","no more vit pls","anything but vit"]}]},
+{"id":"drank_hygiene","on":"drank","turns":[
+  {"by":"opener","when":{"range":{"drank_left":[1,60]}},"chance":0.6,"say":["glug glug","bottoms up","down it goes","{drank} in my belly"]},
+  {"by":"other","say":["did u wash that","u dont know where thats been","do u just drink anything","did u check it for bugs"]},
+  {"by":"opener","chance":0.7,"say":["5 second rule","burp","kinda salty","dirt is free def"]}]},
+{"id":"drank_no_refund","on":"drank","turns":[
+  {"by":"opener","chance":0.4,"say":["too late i drank the {drank}","{drank} gone no refunds","{drank} is mine forever now","i cant be trusted w {drank}"]}]},
+{"id":"drank_stat_peeker","on":"drank","turns":[
+  {"by":"opener","when":{"range":{"maxed":[0,2],"drank_left":[1,60]}},"say":["{drank}! i feel amazing","{drank} power","so strong after that {drank}","{drank}!! unstoppable"]},
+  {"by":"other","say":["ur {maxed}/8","still {maxed}/8 tho","thats still {maxed}/8","{maxed}/8 btw"]},
+  {"by":"opener","chance":0.8,"say":["dont look at my stats","thats private","y r u counting","stats r personal"]}]},
+{"id":"maxed_press","on":"drank","turns":[
+  {"by":"opener","when":{"range":{"maxed":[1,1],"drank_left":[0,0]}},"say":["1/8!!!! {drank}","{drank} maxed im 1/8!!","1/8 everyone look","1/8 its happening"]},
+  {"by":"other","say":["call the news","front page","someone tell the paper","breaking news"]},
+  {"by":"opener","chance":0.8,"say":["spell my name right","make sure they get my name","tell them my name","{name}. write it down"]},
+  {"by":"third","chance":0.7,"say":["who are u again","and u are?","sorry who","what was the name"]}]},
+{"id":"maxed_humble_brag","on":"drank","turns":[
+  {"by":"opener","when":{"range":{"maxed":[4,7],"drank_left":[0,0]}},"say":["oh this? {maxed}/8","{maxed}/8 no big deal","{maxed}/8 not bragging","{maxed}/8 but im humble"]},
+  {"by":"other","when":{"range":{"my_maxed":[0,2]}},"say":["im {my_maxed} and happy","{my_maxed}/8 and i sleep fine","{my_maxed}/8 but i have friends","{my_maxed}/8 its about the journey"]},
+  {"by":"opener","chance":0.7,"say":["u sound poor","thats what poor ppl say","aw","sure buddy"]}]},
+{"id":"maxed_seven","on":"drank","turns":[
+  {"by":"opener","when":{"range":{"maxed":[7,7],"drank_left":[0,0]}},"say":["7/8!!","7/8 omg","7/8 look at me","7/8 im crying"]},
+  {"by":"other","say":["so not 8","7 is not 8","come back at 8","thats 1 short"]},
+  {"by":"opener","chance":0.8,"say":["dad?","who raised u","u must be fun at parties","u sound like my dad"]}]},
+{"id":"maxed_now_what","on":"drank","turns":[
+  {"by":"opener","when":{"range":{"maxed":[8,8],"drank_left":[0,0]}},"say":["8/8.. now what","8/8 what do i do now","ok 8/8. what now","so im 8/8 what happens now"]},
+  {"by":"other","say":["now u stare at it","u stand in nexus n pose","now u fear lag","u never have fun again"]},
+  {"by":"opener","chance":0.7,"say":["thats it?","i miss being bad","thats the prize?","kinda empty tbh"]}]},
+{"id":"reborn_wiz_again","on":"reborn","turns":[
+  {"by":"opener","when":{"range":{"level":[1,3]},"is":{"class":["wizard"],"old_class":["wizard"]}},"say":["wiz died so.. wiz","ok wiz again","next wiz pls","new wiz just like the old wiz"]},
+  {"by":"other","say":["have u tried not wiz","maybe its the wiz","there r 12 other classes","learned nothing"]},
+  {"by":"opener","chance":0.7,"say":["this one is special","this one has dreams","this one has a better hat","no"]}]},
+{"id":"reborn_wiz_brother","on":"reborn","turns":[
+  {"by":"opener","when":{"range":{"level":[1,5]},"is":{"class":["wizard"],"old_class":["rogue","archer","priest","warrior","knight","paladin","assassin","necromancer","huntress","mystic","trickster","sorcerer"]}},"say":["ok fine. wiz","{old_class} died so wiz i guess","wiz now dont judge","sigh. wiz"]},
+  {"by":"other","when":{"is":{"my_class":["wizard"]}},"say":["one of us","welcome brother","the hat suits u","we have been waiting"]},
+  {"by":"opener","chance":0.7,"say":["its temporary","dont look at me","im not proud","dont make it weird"]}]},
+{"id":"reborn_knight_died","on":"reborn","turns":[
+  {"by":"opener","when":{"range":{"old_level":[10,20]},"is":{"old_class":["knight"]}},"say":["lost a knight. a knight!!","my knight died somehow","who dies on a knight. me","knight dead dont even ask"]},
+  {"by":"other","say":["thats the no dying class","knights can die?","was the shield on backwards","did u forget the armor"]},
+  {"by":"opener","chance":0.7,"say":["it takes talent","im gifted","he was tired","dont make fun of the dead"]}]},
+{"id":"reborn_priest_died","on":"reborn","turns":[
+  {"by":"opener","when":{"range":{"old_level":[5,20]},"is":{"old_class":["priest"]}},"say":["my priest died","rip my {old_level} priest","priest is gone","no more priest :("]},
+  {"by":"other","say":["u had 1 button","heal urself?","so who healed the healer","space heals fyi"]},
+  {"by":"opener","chance":0.6,"say":["he was too nice","he cared too much","he put others first","saint stuff u wouldnt get it"]}]},
+{"id":"reborn_rogue_died","on":"reborn","turns":[
+  {"by":"opener","when":{"range":{"old_level":[5,20]},"is":{"old_class":["rogue"]}},"say":["rip rogue. cloak isnt armor","rogue dead. bullets dont need eyes","my rogue died invisible things bleed","lost my rogue. cloak stops nothing"]},
+  {"by":"other","say":["i didnt see a thing","no witnesses","nobody saw it","never saw him"]}]},
+{"id":"reborn_decoy_died","on":"reborn","turns":[
+  {"by":"opener","when":{"range":{"old_level":[5,20]},"is":{"old_class":["trickster"]}},"say":["trickster died. me not the decoy","they shot me not the decoy","y couldnt it be the decoy that died","lost my trickster. decoy is fine tho"]},
+  {"by":"other","say":["maybe u were the decoy","what if ur the decoy","are u sure ur not the decoy","plot twist ur the decoy"]},
+  {"by":"opener","chance":0.8,"say":["omg","my whole life is a lie","dont do this to me","that explains so much"]},
+  {"by":"third","chance":0.7,"say":["wait then who died","so whos in the grave","then wheres the real {name}","hold on who are we talking to"]}]},
+{"id":"reborn_necro_died","on":"reborn","turns":[
+  {"by":"opener","when":{"range":{"old_level":[5,20]},"is":{"old_class":["necromancer"]}},"say":["my necro died","necro dead. ironic","rip necro","necromancer is dead now"]},
+  {"by":"other","say":["just undead him","cant u raise urself","isnt that ur whole job","so un-die"]},
+  {"by":"opener","chance":0.7,"say":["i skipped that page","only works on skulls","turns out no","false advertising"]}]},
+{"id":"reborn_mystic_died","on":"reborn","turns":[
+  {"by":"opener","when":{"range":{"old_level":[5,20]},"is":{"old_class":["mystic"]}},"say":["my mystic died","rip mystic","mystic is gone","no more mystic"]},
+  {"by":"other","say":["a moment of stasis pls","3 sec of stasis for him","everyone freeze for him","lets all stasis in his honor"]},
+  {"by":"third","chance":0.6,"say":["the bosses sent flowers","bosses can move again","finally","is it over yet"]}]},
+{"id":"reborn_pirates","on":"reborn","turns":[
+  {"by":"opener","when":{"range":{"level":[1,2],"old_level":[20,20]}},"say":["scared of pirates again","great pirates can kill me again","{old_level} to {level}. pirates r scary now","pirates are a threat again"]},
+  {"by":"other","say":["pirates never forget","theyve been waiting","they talk about u","they know what u did"]},
+  {"by":"opener","chance":0.6,"say":["tell them im sorry","ive changed","not the face","can we talk about it"]}]},
+{"id":"reborn_short_life","on":"reborn","turns":[
+  {"by":"opener","when":{"range":{"old_level":[2,7],"level":[1,7]}},"say":["died at {old_level} lol","well he made it to {old_level}","{old_level} was a good run","my {old_class} saw lvl {old_level} at least"]},
+  {"by":"other","say":["gone too soon","a legend","songs will be sung","he had a family"]},
+  {"by":"opener","chance":0.6,"say":["build a statue","tell his story","he hated crabs","he was 4 min old"]}]},
+{"id":"reborn_comfort","on":"reborn","turns":[
+  {"by":"opener","when":{"range":{"old_level":[16,19],"level":[1,9]}},"say":["{old_level}!! i was {old_level}!!","died at {old_level} who does that","so close to 20 and dead","{old_level}. dead at {old_level}."]},
+  {"by":"other","say":["20 wouldve died too","better now than at 8/8","saves u from buying pots","20 is overrated"]},
+  {"by":"opener","chance":0.8,"say":["ur bad at this","is that supposed to help","stop comforting me","pls stop helping"]}]},
+{"id":"reborn_rock","on":"reborn","turns":[
+  {"by":"opener","when":{"range":{"old_level":[15,20]}},"say":["do i win something for dying","so whats the prize for dying","do i get a medal for dying","i died what do i win"]},
+  {"by":"other","say":["a rock","u get a nice rock","1 rock","a rock w ur name on it"]},
+  {"by":"opener","chance":0.9,"say":["can i sell it","how much is the rock worth","is there a market for that","can i trade the rock"]},
+  {"by":"other","chance":0.8,"say":["soulbound","its soulbound","nope soulbound","sorry its soulbound"]},
+  {"by":"opener","chance":0.5,"say":["of course it is","this game","figures","ofc the 1 thing i get"]}]},
+{"id":"reborn_backup","on":"reborn","turns":[
+  {"by":"opener","when":{"range":{"level":[12,20]}},"say":["ok {class} ur up","dusting off the {class}","{old_class} dead. send in the {class}","backup {class} time"]},
+  {"by":"other","say":["does he know about the {old_class}","did u tell him what happened","poor {class} has no idea","he looks nervous"]},
+  {"by":"opener","chance":0.8,"say":["shh he can hear u","dont tell him","he volunteered","hes fine. ur fine {class}"]}]},
+{"id":"reborn_new_plan","on":"reborn","turns":[
+  {"by":"opener","when":{"range":{"level":[1,4]}},"chance":0.7,"say":["new plan. dont die","this time no dying","ok this {class} just wont die","trying a thing where i dont die"]},
+  {"by":"other","say":["was that not the plan b4","thats new?","shouldve opened with that","took u long enough"]},
+  {"by":"opener","chance":0.6,"say":["didnt think of it","live n learn. well","dont judge","im new at this"]}]},
+{"id":"reborn_nothing_happened","on":"reborn","turns":[
+  {"by":"opener","chance":0.6,"say":["nobody saw that right","that didnt happen","we dont talk about it","act normal"]},
+  {"by":"other","chance":0.6,"say":["who died","ok who died","did someone die","someone died huh"]},
+  {"by":"opener","chance":0.7,"say":["nobody","no","no one u know","move along"]}]},
+{"id":"reborn_beggar","on":"reborn","turns":[
+  {"by":"opener","when":{"range":{"level":[1,3],"old_level":[8,20]}},"chance":0.7,"say":["feed a poor lvl {level}","adopt a lvl {level} today","lvl {level} needs a home","pls help a starving {class}"]},
+  {"by":"other","say":["get a job","try working","pirates are hiring","go find work"]},
+  {"by":"opener","chance":0.8,"say":["i had a job he died","my last job killed me","in this economy","i have no experience"]}]},
+{"id":"reborn_eulogy","on":"reborn","turns":[
+  {"by":"opener","when":{"range":{"old_level":[5,20]}},"chance":0.6,"say":["he was a good {old_class}. ok he wasnt","{old_class} is retired. forever","dear {old_class}: my bad","{old_class} is in a better place. a rock"]}]},
+{"id":"close_just_leaving","on":"close_call","turns":[
+  {"by":"opener","when":{"place":["nexus"]},"say":["i wasnt scared","was leaving anyway","tactical retreat","just wanted to see the fountain"]},
+  {"by":"other","say":["ur still shaking","then stop shaking","is that why ur shaking","why r u shaking then"]},
+  {"by":"opener","chance":0.6,"say":["its cold in here","thats excitement","too much soda","im dancing"]}]},
+{"id":"close_left_early","on":"close_call","turns":[
+  {"by":"opener","when":{"place":["nexus"],"range":{"hp":[2,90]}},"say":["got out with {hp} hp","left at {hp} hp","{hp} hp and im out","nexused at {hp}"]},
+  {"by":"other","say":["thats plenty","u left early","couldve stayed","{hp} is loads"]},
+  {"by":"opener","chance":0.5,"say":["never taking ur advice","r u trying to kill me","u go then","is that how u live"]}]},
+{"id":"close_other_side","on":"close_call","turns":[
+  {"by":"opener","when":{"range":{"hp":[1,25]}},"say":["i saw the light","was dead for a sec there","been to the other side","i was in heaven for a sec"]},
+  {"by":"other","say":["how was it","whats it like there","nice there?","hows it look"]},
+  {"by":"opener","chance":0.8,"say":["laggy","full of wizards","crowded","kinda nice","no trade spam"]}]},
+{"id":"close_robe_vs_plate","on":"close_call","turns":[
+  {"by":"opener","when":{"is":{"class":["wizard","priest","necromancer","mystic","sorcerer"]}},"say":["who needs def","def is overrated","robe blocked some of it","robes r armor right"]},
+  {"by":"other","when":{"is":{"my_class":["warrior","knight","paladin"]}},"say":["try wearing metal","aw cute","this is why i wear metal","nice pajamas"]},
+  {"by":"opener","chance":0.8,"say":["nice range btw","ok tin can","go hug something","u walk like a fridge"]}]},
+{"id":"close_healer","on":"close_call","turns":[
+  {"by":"opener","when":{"is":{"class":["priest"]}},"say":["who heals the healer","everyone gets healed but me","can someone heal the priest","healers have feelings too"]},
+  {"by":"other","say":["u have a tome","its in ur hand","have u tried ur own book","so read the book"]},
+  {"by":"opener","chance":0.7,"say":["oh right","thats for customers","i knew that","..ok"]}]},
+{"id":"close_dodge_is_free","on":"close_call","turns":[
+  {"by":"opener","when":{"place":["realm","dungeon"],"range":{"pots":[0,0]}},"say":["and i have 0 pots","did i mention 0 pots","0 pots left btw","oh and 0 pots"]},
+  {"by":"other","say":["dodging is free","try moving","walking costs nothing","u can just not get hit"]},
+  {"by":"opener","chance":0.7,"say":["is there a guide","sounds like work","which key is that","doesnt ring a bell"]}]},
+{"id":"close_saved_pots","on":"close_call","turns":[
+  {"by":"opener","when":{"range":{"pots":[4,8]}},"say":["wait i have {pots} pots","oh i have {pots} pots","{pots} pots on me why am i like this","forgot i have {pots} pots"]},
+  {"by":"other","say":["saving them for what","theyre for drinking","is it a collection","they go in ur mouth"]},
+  {"by":"opener","chance":0.7,"say":["for emergencies","what if i need them","special occasions","theyre too pretty"]}]},
+{"id":"close_say_lag","on":"close_call","turns":[
+  {"by":"opener","chance":0.7,"say":["that wasnt my fault","not my fault btw","wasnt my fault for once","that doesnt count"]},
+  {"by":"other","say":["let me guess lag","is it lag again","lag right?","was it lag"]},
+  {"by":"opener","chance":0.7,"say":["..yes","no. big lag","maybe","how did u know"]}]},
+{"id":"close_whose_idea","on":"close_call","turns":[
+  {"by":"opener","when":{"place":["dungeon"]},"say":["whose idea was this","why am i in here","i hate this place","why did i come in here"]},
+  {"by":"other","say":["nobody made u","what did u expect","u had options","bc u love pain"]},
+  {"by":"opener","chance":0.7,"say":["i click everything","it was shiny","i thought it was a shop","peer pressure"]}]},
+{"id":"close_rude","on":"close_call","turns":[
+  {"by":"opener","chance":0.5,"say":["excuse me??","ok rude","uncalled for","ow","that was personal"]}]},
+{"id":"boss_cube_contents","on":"boss_down","turns":[
+  {"by":"opener","when":{"is":{"boss":["cube god"]}},"say":["the box is dead","big box down","rip box","box god is no more"]},
+  {"by":"other","say":["what was in it","anything inside","did u look inside","so whats in the box"]},
+  {"by":"opener","chance":0.8,"say":["smaller boxes","another box","corners","packing peanuts"]}]},
+{"id":"boss_pentaract_math","on":"boss_down","turns":[
+  {"by":"opener","when":{"is":{"boss":["pentaract"]}},"say":["what even is a pentaract","whats a pentaract anyway","still dont know what a pentaract is","is pentaract a real word"]},
+  {"by":"other","say":["math i think","some math thing","its from geometry","math stuff"]},
+  {"by":"opener","chance":0.8,"say":["no wonder it hurt","knew it was evil","explains the pain","so it deserved it"]}]},
+{"id":"boss_sphinx_riddle","on":"boss_down","turns":[
+  {"by":"opener","when":{"is":{"boss":["grand sphinx"]}},"say":["didnt even ask a riddle","wheres my riddle","sphinx forgot the riddle","no riddle? lame"]},
+  {"by":"other","say":["the answer was dodge","riddle was can u dodge","riddle was how r u alive","bullets were the riddle"]}]},
+{"id":"boss_hermit_guilt","on":"boss_down","turns":[
+  {"by":"opener","when":{"is":{"boss":["hermit god"]}},"say":["he just wanted to be alone","poor guy lived alone","hermits just want peace","did he even do anything"]},
+  {"by":"other","say":["he had tentacles","he started it","he was behind on rent","he looked at me funny"]},
+  {"by":"opener","chance":0.6,"say":["r we the bad guys","kinda feel bad now","i feel bad","so were we the bad guys"]},
+  {"by":"other","chance":0.7,"say":["check for bags first","loot fixes that","ask me after loot","not if theres loot"]}]},
+{"id":"boss_oryx_trash_talk","on":"boss_down","turns":[
+  {"by":"opener","when":{"is":{"boss":["oryx"]}},"say":["mad god? more like bad god","mad god lol. sad god","oryx is a clown","oryx sucks"]},
+  {"by":"other","say":["brave now huh","say it when hes here","funny u waited til now","where was this 1 min ago"]},
+  {"by":"opener","chance":0.5,"say":["im not stupid","timing is everything","i was busy dodging","i whispered it"]}]},
+{"id":"boss_davy_locker","on":"boss_down","turns":[
+  {"by":"opener","when":{"is":{"boss":["davy jones"]}},"say":["back in ur locker davy","shove him in the locker","stay in ur locker","davy goes in the locker"]},
+  {"by":"other","say":["school flashbacks","leave lockers out of this","dont say locker","not the locker"]},
+  {"by":"third","chance":0.8,"say":["who put u in one","that explains u","what grade was it","ah so it was u"]}]},
+{"id":"boss_stheno_hair","on":"boss_down","turns":[
+  {"by":"opener","when":{"is":{"boss":["stheno"]}},"say":["what was with that hair","imagine brushing that hair","who does her hair","that hair tho"]},
+  {"by":"other","say":["runs in the family","same barber as medusa","ask medusa","medusas sister what do u expect"]}]},
+{"id":"boss_seventh_kid","on":"boss_down","turns":[
+  {"by":"opener","when":{"is":{"boss":["septavius"]}},"say":["who names a kid septavius","septavius. what a name","imagine being called septavius","septavius isnt a real name"]},
+  {"by":"other","say":["7th kid. they gave up","wait til u meet octavius","ran out of names at 6","still better than octavius"]}]},
+{"id":"boss_limon_pun","on":"boss_down","turns":[
+  {"by":"opener","when":{"is":{"boss":["limon"]}},"say":["lemonade time","when life gives u limon","limon got squeezed","easy peasy limon squeezy"]},
+  {"by":"other","say":["how long were u saving that","u planned that didnt u","were u waiting to say that","been holding that in huh"]},
+  {"by":"opener","chance":0.8,"say":["the whole dungeon","no regrets","maybe","since the door"]}]},
+{"id":"boss_ruthven_sparkle","on":"boss_down","turns":[
+  {"by":"opener","when":{"is":{"boss":["lord ruthven"]}},"say":["didnt even sparkle","0 sparkles","vampires r supposed to sparkle","wheres the sparkles"]},
+  {"by":"other","say":["wrong vampires","real vampires dont","not that kind of vampire","wrong movie"]},
+  {"by":"opener","chance":0.8,"say":["so uve seen it","caught u","bet u have the poster","u knew what i meant tho"]}]},
+{"id":"boss_lost_and_found","on":"boss_down","turns":[
+  {"by":"opener","when":{"is":{"boss":["lord of the lost lands"]}},"say":["first his lands now this","lost the lands. lost the fight","how do u even lose lands","bad year for the lands guy"]},
+  {"by":"other","say":["did he check the couch","always the last place u look","try lost and found","shouldve put his name on it"]}]},
+{"id":"boss_pyramid_scheme","on":"boss_down","turns":[
+  {"by":"opener","when":{"is":{"boss":["tomb support","tomb attacker","tomb defender"]}},"say":["what a pyramid scheme","this place is a pyramid scheme","worst pyramid scheme ever","tombs r a pyramid scheme"]},
+  {"by":"other","say":["now bring 3 friends","u just need 3 friends","tell 3 friends","only works with 3 friends"]},
+  {"by":"opener","chance":0.7,"say":["3?? i have 0","do mummies count","does {other} count as one","do i get a free sarcophagus"]}]},
+{"id":"boss_all_me","on":"boss_down","turns":[
+  {"by":"opener","chance":0.7,"say":["that was all me","ur welcome everyone","i did most of that","carried"]},
+  {"by":"other","say":["u hit it like twice","u shot the wall mostly","funny i thought that was me","um that was me"]},
+  {"by":"third","chance":0.6,"say":["it was me actually","u both watched me do it","wrong. me","hi i killed it"]},
+  {"by":"opener","chance":0.5,"say":["fine 51% me","ok but mostly me","lets say 90% me","u can have the last hit"]}]},
+{"id":"boss_brown_bag","on":"boss_down","turns":[
+  {"by":"opener","chance":0.7,"say":["bag color?","white bag pls","pls be white","what color bag"]},
+  {"by":"other","say":["brown","its always brown","bet its brown","brown. calling it"]},
+  {"by":"opener","chance":0.4,"say":["dont say it","u jinxed it","i can dream","brown is just dirty white"]}]},
+{"id":"boss_tired","on":"boss_down","turns":[
+  {"by":"opener","chance":0.4,"say":["that took forever","my finger hurts","can we not do that again","i need a nap after that"]}]},
+{"id":"portal_udl_smell","on":"portal","turns":[
+  {"by":"opener","when":{"is":{"dungeon":["udl"]}},"say":["udl smells","i can smell udl from here","something stinks. oh its udl","udl stinks up the whole place"]},
+  {"by":"other","say":["thats u","thats not the portal {name}","i thought that was u","showers exist {name}"]},
+  {"by":"opener","chance":0.5,"say":["its the zombies","i showered this week","rude","i smell like loot"]}]},
+{"id":"portal_udl_meaning","on":"portal","turns":[
+  {"by":"opener","when":{"is":{"dungeon":["udl"]},"range":{"level":[1,14]}},"say":["what does udl mean","whats udl stand for","is udl a word","udl?? english pls"]},
+  {"by":"other","say":["u die lol","ur dead lol","u dont leave","u die lots"]},
+  {"by":"opener","chance":0.7,"say":["fair name","at least its honest","oh. makes sense","catchy"]}]},
+{"id":"portal_tomb_no","on":"portal","turns":[
+  {"by":"opener","when":{"is":{"dungeon":["tomb"]}},"say":["tomb. no ty","nope. not tomb","tomb lol no","absolutely not. tomb"]},
+  {"by":"other","say":["but life pots","life pots tho","think of the life pots","theres life in there tho"]},
+  {"by":"opener","chance":0.8,"say":["i already have a life","i have a life thx","got a life already","i have a life outside tombs"]},
+  {"by":"other","chance":0.4,"say":["do u tho","debatable","since when","prove it"]}]},
+{"id":"portal_lab_doctor","on":"portal","turns":[
+  {"by":"opener","when":{"is":{"dungeon":["lab"]}},"say":["is dr terrible a real doctor","who gave dr terrible a degree","does dr terrible have a license","so is dr terrible any good"]},
+  {"by":"other","say":["its in the name","read the name again","his reviews r bad","well hes terrible"]},
+  {"by":"opener","chance":0.7,"say":["so cheap then","still better than my dentist","i just need a checkup","does he do teeth"]}]},
+{"id":"portal_pc_warning","on":"portal","turns":[
+  {"by":"opener","when":{"is":{"dungeon":["pc"]},"range":{"level":[1,7]}},"say":["is pc hard","how scary is pc","am i ready for pc","is pc the hard one"]},
+  {"by":"other","when":{"range":{"my_level":[8,20]}},"say":["say bye to ur mom","tell ur family first","nobody comes back","hardest one in the game"]},
+  {"by":"opener","chance":0.7,"say":["wait really","ur joking right","dont mess with me","omg why"]},
+  {"by":"other","chance":0.8,"say":["the parrots","2 words. the parrots","dont trust the parrots","parrots"]}]},
+{"id":"portal_not_it","on":"portal","turns":[
+  {"by":"opener","when":{"is":{"dungeon":["snake","abyss","udl","sprite","tomb","ot","lab"]}},"chance":0.6,"say":["who goes in {dungeon} first","{dungeon} volunteers?","someone go in {dungeon} first","any volunteers for {dungeon}"]},
+  {"by":"other","say":["not it","nope not it","not it lol","notit"]},
+  {"by":"third","chance":0.8,"say":["damn","aw man","not fair","i was typing"]},
+  {"by":"opener","chance":0.7,"say":["so brave of u","thx for volunteering","we'll remember u","have fun"]}]},
+{"id":"portal_zero_pots","on":"portal","turns":[
+  {"by":"opener","when":{"is":{"dungeon":["snake","abyss","udl","sprite","tomb","ot","lab"]},"range":{"pots":[0,0]}},"say":["{dungeon} with 0 pots. smart?","should i do {dungeon} with 0 pots","0 pots. {dungeon}. good idea?","is {dungeon} ok with 0 pots"]},
+  {"by":"other","say":["yes","totally safe","great idea","do it"]},
+  {"by":"third","chance":0.8,"say":["bad idea","dont listen to that","dont","{name} no"]},
+  {"by":"other","chance":0.8,"say":["shh i want to see","stop helping","let it happen","i wanna watch"]}]},
+{"id":"portal_bait","on":"portal","turns":[
+  {"by":"opener","when":{"is":{"dungeon":["snake","abyss","udl","sprite","tomb","ot","lab"]},"range":{"level":[1,10]}},"say":["can i do {dungeon} at lvl {level}","is lvl {level} ok for {dungeon}","{dungeon} at {level} ok?","am i ready for {dungeon} at {level}"]},
+  {"by":"other","say":["as bait","yea as bait","sure we need bait","for bait ur perfect"]},
+  {"by":"opener","chance":0.8,"say":["does bait get loot","whats the pay","do i get a share","is it paid"]},
+  {"by":"other","chance":0.7,"say":["free gravestone","u get a grave","paid in arrows","bait gets a nice grave"]}]},
+{"id":"portal_ot_lifeguard","on":"portal","turns":[
+  {"by":"opener","when":{"is":{"dungeon":["ot"]}},"say":["is there a lifeguard in ot","do u need to swim for ot","i cant swim","ot. who can swim"]},
+  {"by":"other","say":["swimming isnt the problem","theres no air either","worry about the air","just dont breathe"]},
+  {"by":"third","chance":0.5,"say":["wait 30 min if u ate","no running by the pool","who has floaties","no diving"]}]},
+{"id":"straw_holes","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["nexus","godlands"]},"chance":0.7,"say":["how many holes in a straw","does a straw have 1 hole or 2","straw question. 1 hole or 2","be honest how many holes is a straw"]},
+  {"by":"other","say":["2","2 obv","two. top and bottom","uh 2"]},
+  {"by":"opener","say":["so a donut has 2?","ok then a donut has 2","donut has 2 then?","by that logic donut has 2"]},
+  {"by":"third","chance":0.7,"say":["my brain","why are we like this","now i want a donut","i came here to shoot things","this is too hard"]}]},
+{"id":"nub_or_noob","on":"quiet","turns":[
+  {"by":"opener","chance":0.7,"say":["is nub worse than noob","nub or noob which is worse","whats worse nub or noob","noob vs nub whats worse"]},
+  {"by":"other","say":["nub","nub is worse","nub hurts more","nub. less letters less respect"]},
+  {"by":"opener","chance":0.8,"say":["ok nub","good to know nub","thx nub","noted nub"]}]},
+{"id":"tiny_oryx","on":"quiet","turns":[
+  {"by":"opener","chance":0.7,"say":["fight 1 giant pirate or 100 tiny oryx","100 tiny oryx or 1 huge pirate","would u fight 1 huge pirate or 100 tiny oryx","pick one. 100 tiny oryx or 1 giant pirate"]},
+  {"by":"other","say":["tiny oryx. so cute","100 tiny oryx. i want one","tiny ones. id keep a few","tiny oryx would make good pets"]},
+  {"by":"opener","chance":0.8,"say":["they all yell tho","but they still talk trash","100 of them yelling at u","think of the chat spam"]}]},
+{"id":"wis_makes_smart","on":"quiet","turns":[
+  {"by":"opener","chance":0.7,"say":["does wis make u smarter","if i drink wis do i get smarter","if i max wis am i smart","so more wis = more smart right"]},
+  {"by":"other","say":["it can only do so much","its not magic","not in ur case","it has limits"]},
+  {"by":"opener","say":["wait what","what does that mean","i dont get it","how do u mean"]},
+  {"by":"other","chance":0.8,"say":["exactly","point proven","drink more","case closed"]}]},
+{"id":"wis_or_wiz","on":"quiet","turns":[
+  {"by":"opener","chance":0.7,"say":["what does wis even do","whats wis do","is wis good for anything","whats wis good for"]},
+  {"by":"other","say":["wiz? shoots far","wiz is good just squishy","wiz is the best class","wiz has range"]},
+  {"by":"opener","say":["wis. with an s","the potion","not wiz. wis","read it again"]},
+  {"by":"other","chance":0.8,"say":["oh","oh that. nothing","oh. no clue","ohh. nothing then"]}]},
+{"id":"att_or_dex","on":"quiet","turns":[
+  {"by":"opener","when":{"range":{"level":[20,20],"maxed":[0,6]}},"chance":0.7,"say":["max att first or dex","att or dex first","which first att or dex","ok att or dex. go"]},
+  {"by":"other","say":["def","def nub","neither. def","def. always def"]},
+  {"by":"opener","chance":0.8,"say":["i gave u 2 options","that wasnt an option","not what i asked","2 choices and u pick def"]}]},
+{"id":"potion_flavor","on":"quiet","turns":[
+  {"by":"opener","chance":0.6,"say":["do stat pots taste good","what flavor r stat pots","what do stat pots even taste like","bet stat pots taste awful"]},
+  {"by":"other","say":["def is chalk","att is spicy","vit tastes like soup","wis is old books","spd is just coffee"]},
+  {"by":"opener","chance":0.8,"say":["why do u know that","that was fast","u had that ready","ok how do u know"]}]},
+{"id":"empty_bottles","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["realm"]},"chance":0.6,"say":["where do the empty pot bottles go","who cleans up the empty bottles","so we just throw bottles everywhere","do we ever pick up our bottles"]},
+  {"by":"other","say":["now we know why oryx is mad","oryx has to clean it","mad god = mad janitor","thats what oryx is mad about"]}]},
+{"id":"gods_own_pots","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["godlands"]},"say":["why dont gods drink their own pots","if i was a god id drink my own pots","gods carry def and dont drink it","gods have pots and just hold them"]},
+  {"by":"other","say":["no thumbs","they cant open the cap","childproof cap","hard to open w no hands"]}]},
+{"id":"medusa_aim","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["godlands"]},"say":["medusa aim is so dumb","who gave medusa aimbot","medusa hax","i hate medusa"]},
+  {"by":"other","say":["just dodge","dont stand in it","try not getting hit","move left","have u tried moving"]},
+  {"by":"opener","chance":0.8,"say":["wow genius","never thought of that","write a guide","omg it was that easy"]}]},
+{"id":"ent_is_a_tree","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["godlands"]},"chance":0.8,"say":["ent god is literally a tree","why is a tree a god","we r all scared of a tree","so ent god is just a tree"]},
+  {"by":"other","say":["a tree with a gun","say that closer to it","angry tree","respect the tree","its a mean tree"]}]},
+{"id":"whose_brain","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["godlands"]},"chance":0.8,"say":["whose brains r the flying brains","flying brain but whose","who lost all these flying brains","are the flying brains someones"]},
+  {"by":"other","say":["not urs","well not urs","cant be urs","we know its not urs"]}]},
+{"id":"djinn_wishes","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["godlands"]},"chance":0.8,"say":["wheres my 3 wishes djinn","djinn owes me 3 wishes","djinn is the worst genie","djinn and not 1 wish. scam"]},
+  {"by":"other","say":["did u rub the lamp","he only grants pain","wish for dodging","maybe say pls"]}]},
+{"id":"pale_demon","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["godlands"]},"chance":0.7,"say":["white demon needs a tan","white demon so pale","white demon needs some sun","get white demon some sunlight"]},
+  {"by":"other","say":["look whos talking","says u","and u dont?","when did u last see sun"]}]},
+{"id":"gods_real_estate","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["godlands"]},"chance":0.8,"say":["why do all gods live on 1 mountain","whole map and gods pick 1 mountain","why do gods live all the way up here","of all places gods live up here"]},
+  {"by":"other","say":["cheap rent","nice view","good schools","quiet neighborhood"]},
+  {"by":"opener","chance":0.6,"say":["was nice til we came","there goes the neighborhood","we ruined it","we r the bad neighbors"]}]},
+{"id":"my_gods","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["godlands"]},"chance":0.8,"say":["these r my gods btw","every god here is mine","all gods here r mine","my gods. go find ur own"]},
+  {"by":"other","say":["did u name them","wheres ur name on them","says who","show me the receipt"]},
+  {"by":"opener","chance":0.7,"say":["doesnt matter. mine","its implied","dibs","its a family business"]}]},
+{"id":"too_low_for_gods","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["godlands"],"range":{"level":[8,19]}},"say":["lvl {level} in gods what could go wrong","lvl {level} is fine for godlands right","{level} is high enough for gods right","godlands at lvl {level} is safe right"]},
+  {"by":"other","say":["super safe","totally fine","nothing bad ever happens here","safest place in the realm"]},
+  {"by":"third","chance":0.7,"say":["any last words","i give it 2 min","nice knowing u","start digging"]}]},
+{"id":"range_is_for","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["realm","dungeon"],"is":{"class":["wizard"]}},"chance":0.8,"say":["why would anyone play melee","melee must love pain","melee looks so painful","who wants to stand that close"]},
+  {"by":"other","when":{"is":{"my_class":["knight","warrior","paladin"]}},"say":["enjoy ur paper armor","what happens when it touches u","1 hit and ur gone","some of us have armor"]},
+  {"by":"opener","chance":0.7,"say":["cant hear u from back here","cant hit what it cant reach","thats what range is for","gotta catch me first"]}]},
+{"id":"priest_never_heals","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["realm","dungeon"],"is":{"class":["wizard","archer","rogue","huntress","knight","warrior","assassin","necromancer","trickster","sorcerer","mystic"]}},"chance":0.7,"say":["why do priests never heal","priests just shoot stuff","do priests know they can heal","priests see 1 hp and do nothing"]},
+  {"by":"other","when":{"is":{"my_class":["priest"]}},"say":["im not ur mom","say pls","u get what u pay for","try not bleeding"]},
+  {"by":"opener","chance":0.8,"say":["worst nurse ever","this is why i dont trust priests","refund","what a healer"]}]},
+{"id":"no_ty_for_priest","on":"quiet","turns":[
+  {"by":"opener","when":{"is":{"class":["priest"]},"range":{"level":[5,20]}},"chance":0.8,"say":["no one ever says ty to priests","priests never get a ty","not one ty for the priest","priest is a thankless job"]},
+  {"by":"other","say":["ty for what","did u do something","wait u can heal?","we have a priest?"]},
+  {"by":"opener","chance":0.8,"say":["unbelievable","see","enjoy ur 1 hp","bleed then"]}]},
+{"id":"idle_rogue_unseen","on":"quiet","turns":[
+  {"by":"opener","when":{"is":{"class":["rogue"]}},"say":["nobody ever notices a rogue","rogue life. no one sees me","cloak is the best ability","u cant even see me half the time"]},
+  {"by":"other","say":["who said that","anyone hear something","hello?","is someone there"]}]},
+{"id":"popular_decoy","on":"quiet","turns":[
+  {"by":"opener","when":{"is":{"class":["trickster"]}},"chance":0.8,"say":["mobs like my decoy more than me","my decoy has more friends than me","my decoy gets all the attention","everyone shoots my decoy not me"]},
+  {"by":"other","say":["decoy has better personality","decoy dodges better too","can the decoy talk instead","decoy is carrying u"]}]},
+{"id":"orb_privileges","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["realm","dungeon"],"is":{"class":["wizard","archer","rogue","huntress","knight","warrior","assassin","necromancer","trickster","sorcerer","priest","paladin"]}},"chance":0.7,"say":["who thought stasis was a good idea","stasis ruins everything","mystics and their stupid stasis","nothing worse than stasis"]},
+  {"by":"other","when":{"is":{"my_class":["mystic"]}},"say":["its called strategy","ur welcome","its for ur safety","i like it"]},
+  {"by":"opener","chance":0.8,"say":["put the orb down","step away from the orb","orb privileges revoked","someone take the orb"]}]},
+{"id":"bear_traps","on":"quiet","turns":[
+  {"by":"opener","when":{"is":{"class":["archer"]}},"chance":0.8,"say":["huntress is archer with bear traps","huntress copied archer","huntress = archer but worse","why play huntress when archer exists"]},
+  {"by":"other","when":{"is":{"my_class":["huntress"]}},"say":["jealous of the traps?","we have better hair","u have 1 trick","we do it better"]},
+  {"by":"opener","chance":0.7,"say":["bet u step in ur own traps","go hug a trap","quiver > trap","we were here first"]}]},
+{"id":"idle_necro_skull","on":"quiet","turns":[
+  {"by":"opener","when":{"is":{"class":["necromancer"]}},"say":["why does everyone think necro is creepy","necro is not creepy","necros r normal ppl","ppl r so mean about necros"]},
+  {"by":"other","say":["whose skull is that","where did u get the skull","u carry a skull","explain the skull then"]},
+  {"by":"opener","chance":0.9,"say":["dont worry about it","he doesnt need it","no comment","next question"]}]},
+{"id":"lazy_poison","on":"quiet","turns":[
+  {"by":"opener","when":{"is":{"class":["assassin"]}},"chance":0.8,"say":["throw poison. walk away","poison does all the work","assassin is so relaxing","just poison it and leave"]},
+  {"by":"other","say":["so honorable","what a hero","songs will be written","brave"]},
+  {"by":"opener","chance":0.7,"say":["still counts","xp is xp","its called being smart","dead is dead"]}]},
+{"id":"half_a_knight","on":"quiet","turns":[
+  {"by":"opener","when":{"is":{"class":["knight","warrior","priest","wizard"]}},"chance":0.7,"say":["is paladin a knight or a priest","paladin just couldnt decide","paladin = bad knight + bad priest","make up ur mind paladins"]},
+  {"by":"other","when":{"is":{"my_class":["paladin"]}},"say":["best of both","its called balance","both but better","good at both"]},
+  {"by":"opener","chance":0.8,"say":["so half a knight","good at neither","so half a priest","jack of all nubs"]}]},
+{"id":"wizard_hat","on":"quiet","turns":[
+  {"by":"opener","when":{"is":{"class":["wizard"]}},"chance":0.7,"say":["sorc is for ppl who cant aim","why play sorc when wiz exists","sorc is wiz but worse","who picks sorc over wiz"]},
+  {"by":"other","when":{"is":{"my_class":["sorcerer"]}},"say":["better than being wiz number 500","at least i stand out","everyone and their dog is wiz","theres already 1000 of u"]},
+  {"by":"opener","chance":0.8,"say":["wiz hat > all","jealous of the hat","u wish u had the hat","but the hat"]}]},
+{"id":"too_many_wizards","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["nexus"],"is":{"class":["wizard"]}},"say":["too many wiz in this game","way too many wizards","wizards everywhere","sick of seeing wizards"]},
+  {"by":"other","say":["ur a wiz","look down","check ur own hat","have u seen a mirror"]},
+  {"by":"opener","chance":0.8,"say":["the others i mean","im the original","im different","i dont count"]}]},
+{"id":"hit_it","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["realm","dungeon"],"is":{"class":["warrior"]}},"chance":0.8,"say":["warr strat: hit it","step 1 hit it. no step 2","warr is easy just hit it","my whole plan is hit it"]},
+  {"by":"other","say":["and when it hits back","what about dodging","what if theres 2","and if that doesnt work"]},
+  {"by":"opener","chance":0.9,"say":["hit it more","hit faster","hit harder","more hitting"]}]},
+{"id":"nice_wall","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["realm","dungeon"],"is":{"class":["knight"]}},"chance":0.9,"say":["am i just a wall to u ppl","everyone just hides behind knights","knight = human shield","knight is just a wall w legs"]},
+  {"by":"other","when":{"is":{"my_class":["wizard","priest","archer","huntress","necromancer","mystic","sorcerer"]}},"say":["walls dont talk","a very nice wall","less talking more blocking","shh wall"]}]},
+{"id":"bathrobe","on":"quiet","turns":[
+  {"by":"opener","when":{"is":{"class":["wizard","priest","necromancer","mystic","sorcerer"]}},"chance":0.6,"say":["my def is a joke","i have the def of a napkin","so squishy","one sneeze and im dead"]},
+  {"by":"other","when":{"is":{"my_class":["knight","warrior","paladin"]}},"say":["ur wearing a dress","thats a bathrobe","have u tried metal","wear real armor"]},
+  {"by":"opener","chance":0.7,"say":["robes r comfy tho","armor is heavy tho","at least i can breathe","this one is magic"]}]},
+{"id":"why_sheep","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["nexus"]},"chance":0.8,"say":["whats with the sheep","who let the sheep in","why do we have sheep","why is there sheep in nexus"]},
+  {"by":"other","say":["they were here first","they pay rent","they own the place","they work here"]}]},
+{"id":"sheep_level","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["nexus"]},"chance":0.7,"say":["could i beat a sheep","me vs sheep who wins","would i win vs a sheep","1 sheep vs me who wins"]},
+  {"by":"other","say":["my money is on the sheep","sheep wins","sheep is 8/8 dont try","sheep. easy"]},
+  {"by":"opener","chance":0.7,"say":["its not even armed","its made of sweater","1v1 me sheep","it eats grass"]}]},
+{"id":"baa","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["nexus"]},"chance":0.5,"say":["baa","baaa","baa?","baa baa"]},
+  {"by":"other","say":["what","u ok","english pls","is that english"]},
+  {"by":"opener","chance":0.9,"say":["wasnt talking to u","private convo","i was asking the sheep","sheep only"]}]},
+{"id":"no_line","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["nexus"]},"chance":0.8,"say":["what is everyone waiting for","why r we all standing here","is something happening or","what r we standing around for"]},
+  {"by":"other","say":["dunno","no idea","thought u knew","was gonna ask u"]},
+  {"by":"third","say":["wait this isnt a line?","i thought this was the line","so theres no line","this isnt the line?"]},
+  {"by":"opener","chance":0.7,"say":["line for what","a line to where","what line","why would there be a line"]}]},
+{"id":"swamp_smell","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["nexus"]},"chance":0.6,"say":["which one of u smells like swamp","it smells like pirate in here","something smells like snake pit","who smells like wet armor"]},
+  {"by":"other","say":["started when u got here","u noticed it first hmm","whoever smelt it..","check urself"]},
+  {"by":"opener","chance":0.8,"say":["it was the sheep","blame the sheep","its the sheep","no its def the sheep"]}]},
+{"id":"juice_prices","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["nexus"]},"chance":0.8,"say":["pot prices r so dumb","why do pots cost so much","pot prices make no sense","pot prices r insane"]},
+  {"by":"other","say":["the economy","supply and demand","inflation","blame the rich"]},
+  {"by":"opener","chance":0.7,"say":["its juice in a bottle","its just juice","for colored water","its a drink"]}]},
+{"id":"used_soul","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["nexus"]},"chance":0.6,"say":["selling my soul barely used","anyone want a used soul","my soul. 1 owner. good condition","who wants a soul slightly used"]},
+  {"by":"other","say":["soulbound nub","pretty sure its soulbound","cant trade soulbound","isnt that soulbound"]},
+  {"by":"opener","chance":0.7,"say":["dang","figures","stuck with it then","knew there was a catch"]}]},
+{"id":"trust_me","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["nexus"]},"chance":0.8,"say":["trust me = scam every time","never trust a guy who says trust me","if they say trust me its a scam","anyone who says trust me is a scammer"]},
+  {"by":"other","say":["not always trust me","u can trust me tho","trust me thats wrong","trust me its fine"]},
+  {"by":"third","chance":0.7,"say":["...","and there it is","found one","reported"]}]},
+{"id":"begging_job","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["nexus"],"range":{"level":[1,19]}},"chance":0.6,"say":["any rich ppl want to share","free stuff pls","anyone giving away stuff","spare a pot for the poor"]},
+  {"by":"other","say":["get a job","heres some free advice. farm","try killing something","work for it"]},
+  {"by":"opener","chance":0.8,"say":["asking is my job","asking is hard work","this is work","im self employed"]}]},
+{"id":"statue","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["nexus"],"range":{"maxed":[4,8]}},"say":["{maxed}/8 and scared of everything","im {maxed}/8 i cant risk it","{maxed}/8 is too nice to take outside","who takes a {maxed}/8 outside"]},
+  {"by":"other","say":["so why max","then what r stats for","whats the point then","so what do u do with it"]},
+  {"by":"opener","chance":0.9,"say":["stand here looking good","its for looking at","decoration","nexus fashion"]}]},
+{"id":"game_starts_at","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["nexus"],"range":{"level":[20,20]}},"chance":0.7,"say":["game doesnt start til 20","under 20 is just the tutorial","anything below 20 doesnt count","lvl 20 is where it starts"]},
+  {"by":"other","when":{"range":{"my_level":[2,19]}},"say":["im lvl {my_level}","rude im lvl {my_level}","{my_level} here thanks","im lvl {my_level} be nice"]},
+  {"by":"opener","chance":0.8,"say":["aww","adorable","enjoy the tutorial","like i said"]}]},
+{"id":"name_review","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["nexus"]},"chance":0.6,"say":["honest opinion on my name","rate my name","is my name cool","what do u think of my name"]},
+  {"by":"other","say":["{name} sounds like a soup","{name} is like a 4","{name}.. sounds like a sneeze","thought {name} was a typo"]},
+  {"by":"opener","chance":0.8,"say":["ok not that honest","why did i ask","next opinion pls","says {other}"]}]},
+{"id":"guild_names","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["nexus"]},"chance":0.7,"say":["guild name ideas go","whats a good guild name","what would u name a guild","best guild name go"]},
+  {"by":"other","say":["we died again","lag and friends","no pots no hope","nexus sitters","potion beggars"]}]},
+{"id":"pause_button","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["realm","dungeon"]},"chance":0.6,"say":["is there a pause button","how do u pause this","wheres the pause button","can u pause this game"]},
+  {"by":"other","say":["its called dying","when u die it pauses","die. very long pause","stand still til it goes dark"]}]},
+{"id":"realm_minutes","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["realm"],"range":{"minutes":[25,240]}},"chance":0.8,"say":["{minutes} min in this realm","been in here {minutes} min","{minutes} min same realm","{minutes} min and still in this realm"]},
+  {"by":"other","say":["wheres ur medal","seek help","so proud of u","do u want a cookie"]}]},
+{"id":"lonely_oryx","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["realm"]},"chance":0.8,"say":["oryx never shuts up","oryx talks so much trash","does oryx ever stop talking","we get it oryx"]},
+  {"by":"other","say":["hes lonely","he has no friends","be nice hes all alone in there","he just wants a guild"]},
+  {"by":"third","chance":0.7,"say":["now i feel bad","aww","poor oryx","someone hug him"]}]},
+{"id":"oryx_main","on":"quiet","turns":[
+  {"by":"opener","chance":0.6,"say":["what class would oryx play","if oryx played what class","what does oryx main","bet oryx has a main. which class"]},
+  {"by":"other","say":["wiz like everyone else","pally. so dramatic","knight. loves himself","rogue. hides in his castle"]}]},
+{"id":"rude_monsters","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["realm"],"range":{"level":[1,7]}},"say":["why does everything shoot me","everything here is so rude","is everything trying to kill me","does anything here not shoot"]},
+  {"by":"other","when":{"range":{"my_level":[8,20]}},"say":["wait til u meet the gods","this is the friendly part","these r the nice ones","gods r worse"]}]},
+{"id":"lag_boss","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["realm","dungeon"]},"chance":0.7,"say":["lag killed more ppl than oryx","lag is the real final boss","strongest mob is lag","lag > oryx"]},
+  {"by":"other","say":["and it drops nothing","worst loot table tho","0 loot from lag","and no white bag"]}]},
+{"id":"nexus_key","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["realm"]},"chance":0.8,"say":["if it moves i nexus","id nexus from a butterfly","i press nexus more than wasd","1 arrow and i nexus"]},
+  {"by":"other","say":["so heroic","legend","what a warrior","real hero stuff"]},
+  {"by":"opener","chance":0.8,"say":["heroes have graves","alive tho","the brave ones r dead","dead ppl cant laugh"]}]},
+{"id":"pew","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["realm","dungeon"]},"chance":0.4,"say":["pew pew","pew","pew pew pew","pewpew"]},
+  {"by":"other","say":["did u just say pew","inside voice","we have real ones","why r u typing it"]},
+  {"by":"opener","chance":0.7,"say":["someone has to","it helps me aim","adds damage","it was too quiet"]}]},
+{"id":"dungeon_decor","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["dungeon"]},"chance":0.8,"say":["who designed this place","who lives like this","who would live here","who builds a place like this"]},
+  {"by":"other","say":["someone with no friends","someone who hates guests","not an architect","a guy who hates chairs"]},
+  {"by":"opener","chance":0.6,"say":["1 rug would help","needs plants","1 star hotel","could use a window"]}]},
+{"id":"we_are_lost","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["dungeon"]},"say":["r we lost","were lost arent we","is this the same room","have we been here before"]},
+  {"by":"other","say":["no","def not","nope","no way"]},
+  {"by":"opener","say":["ok point to the boss","then wheres the boss","so which way is boss","cool so wheres boss"]},
+  {"by":"other","chance":0.8,"say":["...","good question","somewhere","forward prob"]}]},
+{"id":"after_you","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["dungeon"]},"chance":0.7,"say":["after u","u can go first","ladies first","brave ppl first"]},
+  {"by":"other","say":["no no after u","i insist u go","nah ur the brave one","age before beauty"]},
+  {"by":"third","chance":0.8,"say":["omg someone move","today pls","just walk","we r gonna be here all day"]}]},
+{"id":"growl","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["dungeon"]},"chance":0.7,"say":["did u hear that","what was that noise","did something just growl","what was that"]},
+  {"by":"other","say":["my stomach","sorry thats my stomach","just my stomach","that was me. hungry"]},
+  {"by":"opener","chance":0.8,"say":["thought it was the boss","sounded like a boss","almost shot u","go eat something"]}]},
+{"id":"homework_mom","on":"quiet","turns":[
+  {"by":"opener","chance":0.6,"say":["be honest who has homework","who here has homework","how many of u have homework rn","raise hand if u have homework"]},
+  {"by":"other","say":["what homework","never heard of it","homework is a myth","dont say that word"]},
+  {"by":"third","chance":0.8,"say":["nice try mom","mom is that u","hi mom","mom get off the computer"]}]},
+{"id":"minecraft_or_this","on":"quiet","turns":[
+  {"by":"opener","chance":0.6,"say":["minecraft or this","rotmg or minecraft","be honest minecraft or rotmg","is this better than minecraft"]},
+  {"by":"other","say":["minecraft. u can keep ur stuff","minecraft has cows","minecraft. less screaming","minecraft lets u build a house"]},
+  {"by":"opener","say":["traitor","get out","wrong answer","guards"]}]},
+{"id":"best_game_ever","on":"quiet","turns":[
+  {"by":"opener","chance":0.6,"say":["best game of all time go","whats the best game ever","best game ever 1 answer","ok best game ever made"]},
+  {"by":"other","say":["minesweeper","pong","solitaire","tetris"]},
+  {"by":"opener","say":["be serious","out of every game??","thats ur answer??","no really"]},
+  {"by":"other","chance":0.7,"say":["it has no white demons","u asked","fight me","undefeated"]}]},
+{"id":"mayan_reset","on":"quiet","turns":[
+  {"by":"opener","chance":0.5,"say":["if the mayans r right do we keep fame","if world ends do we keep our fame","does fame count if the world ends","when world ends what happens to fame"]},
+  {"by":"other","say":["everyone rerolls","its a reset","back to lvl 1 for everyone","all gone. no refunds"]},
+  {"by":"opener","chance":0.8,"say":["so unfair","worst update ever","but i worked hard on that","who do i complain to"]}]},
+{"id":"fame_for_what","on":"quiet","turns":[
+  {"by":"opener","chance":0.7,"say":["what is fame even for","so fame does what exactly","does anyone know what fame is for","whats the point of fame"]},
+  {"by":"other","say":["showing off","bragging","feeling important","having a bigger number"]},
+  {"by":"opener","chance":0.7,"say":["so nothing","thats it?","how do i get more","so its for u then"]}]},
+{"id":"tell_a_joke","on":"quiet","turns":[
+  {"by":"opener","chance":0.6,"say":["someone tell a joke","say something funny","tell me a joke","joke time go"]},
+  {"by":"other","say":["ur class","ur stats","ur aim","ur dodging"]}]},
+{"id":"vault_junk","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["nexus"]},"chance":0.7,"say":["how much of ur vault is junk","honestly how much junk in ur vault","what percent of ur vault is trash","how much of ur vault is garbage"]},
+  {"by":"other","say":["100%","all of it","every last bit","yes"]},
+  {"by":"opener","say":["so throw it out","then toss it","clean it then","so get rid of it"]},
+  {"by":"other","chance":0.8,"say":["what if i need it","but its mine","over my dead body","never"]}]},
+{"id":"long_way_to_go","on":"quiet","turns":[
+  {"by":"opener","when":{"range":{"need_count":[10,60]}},"chance":0.8,"say":["only {need_count} more {need} lol","{need_count} {need} to go. easy","just {need_count} {need} left. no big deal","{need_count} more {need} how hard can it be"]},
+  {"by":"other","say":["see u next year","ur kids can finish it","by christmas maybe","gl grandpa"]}]},
+{"id":"pricey_last_stat","on":"quiet","turns":[
+  {"by":"opener","when":{"range":{"maxed":[7,7]},"is":{"need":["life","mana"]}},"say":["7/8 and its {need}","of course its {need} left","just {need} left now","all thats left is {need}"]},
+  {"by":"other","say":["the pricey one","rip ur wallet","saved the worst for last","so basically 0/8"]}]},
+{"id":"medusa_personal","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["godlands"]},"chance":0.5,"say":["medusa personal space pls","medusa can we talk about this","not the face medusa","medusa what did i ever do to u"]}]},
+{"id":"not_a_hospital","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["realm","dungeon"],"is":{"class":["priest"]}},"chance":0.5,"say":["im a priest not a hospital","do i look like a hospital","form a line for heals","heals r a privilege"]}]},
+{"id":"start_drama","on":"quiet","turns":[
+  {"by":"opener","when":{"place":["nexus"]},"chance":0.8,"say":["too quiet in here someone argue","can someone start a fight","someone start some drama","someone yell at someone"]},
+  {"by":"other","say":["dont tell me what to do","make me","or what","u got a problem"]},
+  {"by":"opener","chance":0.9,"say":["perfect","there we go","thats the spirit","much better"]}]},
+{"id":"rounding_up","on":"quiet","turns":[
+  {"by":"opener","when":{"range":{"level":[11,14]}},"say":["{level} rounds up to 20","{level} is basically 20","{level} is 20 if u round up","round up {level} and im 20"]},
+  {"by":"other","say":["it rounds to 10","thats not how rounding works","go back to math class","{level} rounds down nub"]},
+  {"by":"opener","chance":0.6,"say":["close enough","in my heart its 20","so picky","math is an opinion"]}]}
+]
