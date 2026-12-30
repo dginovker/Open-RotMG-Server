@@ -1,0 +1,9 @@
+__pycache__/
+/target/
+/.local/
+*.pem
+*.key
+*.db
+*.db-shm
+*.db-wal
+.env
