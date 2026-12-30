@@ -1459,10 +1459,10 @@ impl Brain {
         // People have trades, the Vault and loading screens, so they get more patience.
         let lost = self.guest().is_none()
             && match self.leader() {
-                Some(_) => self.leader_seen(v).is_none(),
-                None => {
-                    self.group.is_some() && social::companions(v, self.group.as_ref()).is_empty()
+                Some(_) if !(self.farming_together() && self.farms_godlands(v)) => {
+                    self.leader_seen(v).is_none()
                 }
+                _ => self.group.is_some() && social::companions(v, self.group.as_ref()).is_empty(),
             };
         if lost {
             self.group_lost_since.get_or_insert(v.time_ms);
@@ -2180,7 +2180,9 @@ impl Brain {
             }
             // Someone is waiting to set off.
             plan::Owner::Trade | plan::Owner::Bank
-                if self.outing().is_some() && !self.mind.market.engaged() =>
+                if self.outing().is_some()
+                    && !self.farming_together()
+                    && !self.mind.market.engaged() =>
             {
                 if self.plan.owner() == Some(owner) {
                     Done("left with a partner")
@@ -2351,7 +2353,7 @@ impl Brain {
     fn committed(&self, v: &PlayerView) -> bool {
         self.agreement.is_some()
             || self.companion.is_some()
-            || self.group.is_some()
+            || self.group.is_some() && !self.farming_together()
             || self.proposing
             || self
                 .offered
@@ -3119,7 +3121,7 @@ impl Brain {
                     matches!(portal.kind, 0x704 | 0x71d | 0x712)
                 }
                 Some("realm") if peaceful && health >= 0.75 => {
-                    if let Some(g) = &self.group {
+                    if let Some(g) = self.group.as_ref().filter(|_| !self.farming_together()) {
                         // Whoever came along for something else is not taken into a Mad Lab.
                         (portal.kind == 0x890 && g.guest.is_none()
                             || !g.finished && g.purpose.portal() == Some(portal.kind))

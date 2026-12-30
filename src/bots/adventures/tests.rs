@@ -1651,7 +1651,7 @@ fn an_outing_passes_to_the_next_member_and_ends_with_the_last_two() {
 }
 
 #[test]
-fn traders_and_godlands_farmers_stay_out_of_bot_outings() {
+fn traders_stay_out_of_bot_outings_and_farmers_only_farm_together() {
     let (c, mut v, mut brain, mut society) = scene();
     v.character.items[2] = -1;
     society.actors.insert(RUE);
@@ -1659,30 +1659,37 @@ fn traders_and_godlands_farmers_stay_out_of_bot_outings() {
     let invites = |brain: &Brain, society: &mut Society| {
         society.next_call = 0;
         society.cooldown.remove(&1);
-        society.next(brain, &v, &c, false).unwrap().is_some()
+        let plan = society.next(brain, &v, &c, false).unwrap()?;
+        let Plan::Invite { purpose, .. } = plan else {
+            panic!("{plan:?}")
+        };
+        Some(purpose)
     };
-    assert!(invites(&brain, &mut society));
+    assert_eq!(invites(&brain, &mut society), Some(Purpose::Equipment));
     let role = |role| *persona::PERSONAS.iter().find(|p| p.role == role).unwrap();
     society.register(RUE, Default::default(), &role(persona::Role::Trader));
-    assert!(!invites(&brain, &mut society));
+    assert_eq!(invites(&brain, &mut society), None);
     society.unregister(RUE);
     society.register(RUE, Default::default(), &role(persona::Role::Grinder));
-    assert!(invites(&brain, &mut society));
+    assert!(invites(&brain, &mut society).is_some());
 
     let own = brain.profile;
     let farmer = (persona::PERSONAS.iter())
         .find(|p| !quests::hunts_quests(p) && bands::suitable(20, p.identity) == 4)
         .unwrap();
     brain.profile = *farmer;
-    assert!(!invites(&brain, &mut society));
+    assert_eq!(invites(&brain, &mut society), Some(Purpose::Godlands));
     brain.profile = own;
     (brain.plan).start(plan::now(), plan::Owner::Trade, "potions".into());
-    assert!(!invites(&brain, &mut society), "it is at the market");
+    assert_eq!(invites(&brain, &mut society), None, "it is at the market");
     brain.plan.complete(plan::now(), "sold");
-    for (profile, answers) in [(*farmer, false), (own, true)] {
+    for (profile, purpose, answers) in [
+        (*farmer, Purpose::Equipment, false),
+        (*farmer, Purpose::Godlands, true),
+        (own, Purpose::Equipment, true),
+    ] {
         brain.profile = profile;
         let peer = member(1);
-        let purpose = Purpose::Equipment;
         let plan = Plan::Invite { peer, purpose };
         society.apply(member(RUE), plan, false, v.elapsed_ms);
         assert_eq!(
@@ -1722,7 +1729,7 @@ fn a_bot_that_cannot_come_knows_why() {
     v.character.level = 5;
     assert_eq!(sprite.unready(&v, &c), Some("too_weak"));
     v.character.mp = 0;
-    assert_eq!(sprite.unready(&v, &c), Some("low_mana"));
+    assert_eq!(sprite.unready(&v, &c), Some("too_weak"), "mana comes back");
     v.character.hp = 1;
     assert_eq!(sprite.unready(&v, &c), Some("low_health"));
 }
@@ -1777,4 +1784,142 @@ fn a_bot_beside_its_person_does_not_keep_running_off_and_back() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A farmer on an outing with Rue, both among the gods with an enemy close; whoever is first leads.
+fn farming(first: i32, second: i32) -> (Content, PlayerView, Brain, Society) {
+    let (c, mut v, mut brain, mut society) = scene();
+    v.session.world = 1;
+    brain.session.0 = 1;
+    let farmer = (persona::PERSONAS.iter())
+        .find(|p| !quests::hunts_quests(p) && bands::suitable(20, p.identity) == 4);
+    brain.profile = *farmer.unwrap();
+    observe(&mut brain, &v, &c);
+    enemy(&mut v, 5, Pos { x: 14.5, y: 10.5 });
+    society.actors.insert(RUE);
+    brain.holiday.humans.clear();
+    v.character.mp = 0;
+    let offer = Plan::Invite {
+        peer: member(second),
+        purpose: Purpose::Godlands,
+    };
+    society.apply(member(first), offer, false, v.elapsed_ms);
+    let answer = Plan::Answer(society.offers[0].clone());
+    if second == 1 {
+        society.settle_silently(member(1), answer, &v, &c);
+    } else {
+        society.apply(member(second), answer, true, v.elapsed_ms);
+    }
+    brain.group = society.group(1, v.elapsed_ms);
+    assert!(brain.farming_together(), "a fight is no reason to say no");
+    assert!(brain.escort(&v).is_none());
+    v.character.mp = v.character.stats[1];
+    (c, v, brain, society)
+}
+
+#[test]
+fn farmers_on_an_outing_stay_with_the_train_and_are_free_for_everything_else() {
+    let (c, mut v, mut brain, _) = farming(RUE, 1);
+    v.objects.pop();
+    v.map.allow_teleport = true;
+    // Rue wanders off; the train is right here.
+    stand(&mut v, Pos { x: 60.5, y: 10.5 });
+    for id in 20..24 {
+        v.player_markers.push(PlayerMarker {
+            id,
+            account: id,
+            name: format!("P{id}"),
+            position: Pos { x: 12.5, y: 12.5 },
+        });
+    }
+    let d = quest_tests::adventure(&mut brain, &v, &c);
+    assert!(
+        d.goal != Goal::Follow(2) && d.journey.is_none(),
+        "{:?}",
+        d.goal
+    );
+    assert!(
+        !brain.committed(&v),
+        "it may answer calls and sell or bank its loot"
+    );
+    assert_eq!(
+        brain.tied(&v, "Jo"),
+        None,
+        "a person may still ask it along"
+    );
+    // From a beach it does jump to a leader who is already there.
+    v.map.godland_tiles = Arc::new(
+        (58..64)
+            .flat_map(|x| (8..13).map(move |y| (x, y)))
+            .collect(),
+    );
+    let d = quest_tests::adventure(&mut brain, &v, &c);
+    assert!(
+        matches!(d.journey, Some(Journey::Regroup(2))),
+        "{:?}",
+        d.goal
+    );
+}
+
+#[test]
+fn one_farmer_goes_with_a_person_and_the_others_stay() {
+    let (_, v, _, mut society) = farming(1, RUE);
+    society.trips[0].members.push(member(60));
+    society.actors.insert(60);
+    let answer = Plan::Answer(Offer {
+        from: member(1),
+        to: member(70),
+        purpose: Purpose::Godlands,
+        until: u64::MAX,
+        answer_started: false,
+    });
+    society.apply(member(70), answer, true, v.elapsed_ms);
+    let trips: Vec<Vec<_>> = (society.trips.iter())
+        .map(|t| t.members.iter().map(|m| m.account).collect())
+        .collect();
+    assert_eq!(trips, [vec![RUE, 60], vec![1, 70]]);
+    assert_eq!(
+        (society.trips[0].guest, society.trips[1].guest),
+        (None, Some(70))
+    );
+}
+
+#[test]
+fn farmers_follow_each_other_into_a_dungeon_only_while_the_train_keeps_five() {
+    for (others, entrant, goes) in [(5, RUE, true), (4, RUE, false), (9, 99, false)] {
+        // It is a choice each time, so ask often.
+        let went = (0..40).any(|seed| {
+            let (c, mut v, mut brain, _) = farming(1, RUE);
+            v.objects.pop();
+            v.player_markers = (20..20 + others)
+                .map(|id| PlayerMarker {
+                    id,
+                    account: id,
+                    name: format!("P{id}"),
+                    position: Pos { x: 12.5, y: 12.5 },
+                })
+                .collect();
+            portal(&mut v, 8, 0x71b, 12.5);
+            rue_goes_in(&mut v, 8, 0x71b);
+            v.dungeon_entries[0].account = entrant;
+            brain.rng = rand::SeedableRng::seed_from_u64(seed);
+            let choices = [];
+            brain.witnessed_portal(&v, &c, &choices, 6.) == Some(8)
+        });
+        assert_eq!(went, goes, "{others} others, {entrant} went in");
+    }
+}
+
+#[test]
+fn a_beginner_asks_beginners_and_not_whoever_farms_gods() {
+    for (level, asks) in [(12, true), (20, false)] {
+        let (c, mut v, mut brain, mut society) = scene();
+        v.character.level = 10;
+        v.objects[0].level = Some(level);
+        society.actors.insert(RUE);
+        brain.holiday.humans.clear();
+        observe(&mut brain, &v, &c);
+        let plan = society.next(&brain, &v, &c, false).unwrap();
+        assert_eq!(plan.is_some(), asks, "level {level}");
+    }
 }

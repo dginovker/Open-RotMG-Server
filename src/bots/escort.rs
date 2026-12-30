@@ -272,6 +272,9 @@ impl Brain {
         choices: &mut Vec<(f32, Goal, Pos)>,
         decision: &mut Decision,
     ) {
+        if self.farming_together() && self.farms_godlands(v) {
+            return;
+        }
         let dungeon = Self::in_dungeon(v);
         let person = self.guest().is_some();
         let nexus = v.map.template.as_deref() == Some("nexus");
@@ -450,7 +453,11 @@ impl Brain {
     /// Too far behind to walk back to.
     pub(super) fn leader_afar(&self, v: &PlayerView, c: &Content, s: &Scene) -> Option<i32> {
         let leader = self.leader_seen(v)?;
+        // From the beach to a leader among the gods; from there on the train decides.
+        let farmer = self.farming_together() && self.farms_godlands(v);
         (leader.position.distance(v.position) > 24.
+            && (!farmer
+                || bands::in_godlands(v, leader.position) && !bands::in_godlands(v, v.position))
             && v.map.allow_teleport
             && v.map.template.as_deref() != Some("nexus")
             && v.time_ms >= self.next_teleport

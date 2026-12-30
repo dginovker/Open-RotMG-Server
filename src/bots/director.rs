@@ -774,5 +774,5 @@ fn can_finish(brain: &Brain, v: &PlayerView) -> bool {
             .offered
             .as_ref()
             .is_none_or(|offer| offer.until <= v.elapsed_ms)
-        && brain.group.as_ref().is_none_or(|g| g.finished)
+        && (brain.group.as_ref().is_none_or(|g| g.finished) || brain.farming_together())
 }

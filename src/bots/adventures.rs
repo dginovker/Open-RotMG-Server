@@ -67,7 +67,17 @@ impl Purpose {
                 .is_some_and(|k| *k >= 0 && c.objects[&(*k as u16)].tier.is_none_or(|t| t >= tier))
     }
     pub(super) fn unready(self, v: &PlayerView, c: &Content) -> Option<&'static str> {
-        unready(v, c).or_else(|| (!self.suits(v, c)).then_some("too_weak"))
+        // Whoever stands among the gods is farming already, so there is nothing to get ready for.
+        let there = self == Self::Godlands && bands::in_godlands(v, v.position);
+        (unready(v, c).filter(|_| !there)).or_else(|| (!self.suits(v, c)).then_some("too_weak"))
+    }
+    /// Whether that player looks fit to come.
+    fn fits(self, v: &PlayerView, p: &crate::world::view::VisibleObject, c: &Content) -> bool {
+        self.public_ready(p, c)
+            || self == Self::Godlands
+                && p.level == Some(20)
+                && p.hp > 0
+                && bands::in_godlands(v, p.position)
     }
     pub(super) fn suits(self, v: &PlayerView, c: &Content) -> bool {
         match self {
@@ -582,7 +592,7 @@ impl Society {
             o.answer_started = true;
             self.cooldown.insert(v.session.account, now + 90000);
             let plan = Plan::Answer(o.clone());
-            if let Some(refusal) = brain.unwilling(v) {
+            if let Some(refusal) = brain.unwilling(v, o.purpose) {
                 let owner = o.to.clone();
                 tracing::info!(
                     account = owner.account,
@@ -604,7 +614,6 @@ impl Society {
                 .offers
                 .iter()
                 .any(|o| o.from.account == v.session.account)
-            || unready(v, content).is_some()
         {
             return Ok(None);
         }
@@ -623,7 +632,17 @@ impl Society {
         let Some(purpose) = purpose else {
             return Ok(None);
         };
-        let bots = brain.unwilling(v).is_none() && !self.traders.contains(&v.session.account);
+        // Whatever else a farmer wants, with other bots it farms gods.
+        let farmer = trip.is_none() && brain.prefers_godlands(v);
+        let shared = if farmer { Purpose::Godlands } else { purpose };
+        let bots = brain.unwilling(v, shared).is_none()
+            && shared.unready(v, content).is_none()
+            && !self.traders.contains(&v.session.account);
+        let language = language && unready(v, content).is_none();
+        let wish = |a: Option<i32>| {
+            let bot = a.is_some_and(|a| self.actors.contains(&a));
+            if bot { shared } else { purpose }
+        };
         let Some(peer) = v
             .objects
             .iter()
@@ -632,7 +651,11 @@ impl Society {
                     a != v.session.account
                         && !self.occupied(a)
                         && self.cooldown.get(&a).is_none_or(|until| *until <= now)
-                        && (bots && self.actors.contains(&a) && !self.traders.contains(&a)
+                        && (bots
+                            && self.actors.contains(&a)
+                            && !self.traders.contains(&a)
+                            // Level 20s have gods to farm.
+                            && (v.character.level == 20 || p.level != Some(20))
                             || language
                                 && !self.actors.contains(&a)
                                 && self.invitable(a, now)
@@ -641,7 +664,7 @@ impl Society {
                     .ignored
                     .get(&v.session.account)
                     .is_some_and(|list| p.account.is_some_and(|a| list.contains(&a)))
-                    && purpose.public_ready(p, content)
+                    && wish(p.account).fits(v, p, content)
                     && p.hp > 0
                     && p.position.distance(v.position) <= 10.
                     && !self.offers.iter().any(|o| {
@@ -661,6 +684,7 @@ impl Society {
         else {
             return Ok(None);
         };
+        let purpose = wish(peer.account);
         self.next_call = now + 5000;
         self.cooldown.insert(v.session.account, now + 90000);
         Ok(Some(Plan::Invite {
@@ -729,11 +753,17 @@ impl Society {
                     *unanswered += 1;
                     *next = now + INVITE_AGAIN_MS;
                 }
+                // Bots answer at once, and whoever asked stands still until then.
+                let patience = if self.inhabitant(peer.account) {
+                    5000
+                } else {
+                    60000
+                };
                 self.offers.push(Offer {
                     from: owner,
                     to: peer,
                     purpose,
-                    until: now + 60000,
+                    until: now + patience,
                     answer_started: false,
                 });
             }
@@ -745,6 +775,10 @@ impl Society {
                 let guest = Some(offer.to.account).filter(|a| !self.actors.contains(a));
                 if joined {
                     tracing::info!(account=offer.from.account,peer=offer.to.account,?offer.purpose,"autonomous adventure joined");
+                    if guest.is_some() && offer.purpose == Purpose::Godlands {
+                        // One bot goes with the person; the others stay with the train.
+                        self.leave(offer.from.account);
+                    }
                     let until = now + if guest.is_some() { 3_600_000 } else { 600_000 };
                     if let Some(trip) = self
                         .trips
@@ -792,7 +826,7 @@ impl Society {
         let partner = v.objects.iter().find(|p| p.account == Some(peer));
         let refusal = purpose.unready(v, c).or_else(|| match partner {
             None => Some("partner_out_of_sight"),
-            Some(p) => (!purpose.public_ready(p, c)).then_some("partner_too_weak"),
+            Some(p) => (!purpose.fits(v, p, c)).then_some("partner_too_weak"),
         });
         if let Err(error) = self.validate(owner.account, &plan, v.elapsed_ms) {
             tracing::info!(account = owner.account, peer, %error, "silent adventure plan obsolete");
@@ -946,7 +980,17 @@ fn godlands_farmer_does_not_start_or_accept_a_speed_outing() {
         brain.profile.identity,
     );
     assert!(progression::ready(&v, &c, 0x718));
-    assert!(society.next(&brain, &v, &c, false).unwrap().is_none());
+    let plan = society.next(&brain, &v, &c, false).unwrap();
+    assert!(
+        matches!(
+            plan,
+            Some(Plan::Invite {
+                purpose: Purpose::Godlands,
+                ..
+            })
+        ),
+        "{plan:?}"
+    );
     for (account, person) in [(2, false), (3, true)] {
         let peer = Member {
             account,
@@ -992,7 +1036,6 @@ fn unready(v: &PlayerView, content: &Content) -> Option<&'static str> {
             "in_a_dungeon",
         ),
         (own.hp * 4 < own.stats[0] * 3, "low_health"),
-        (own.mp * 3 < own.stats[1], "low_mana"),
         (fighting, "enemy_close"),
     ]
     .into_iter()
@@ -1037,14 +1080,14 @@ impl Brain {
         }
         Ok(None)
     }
-    /// Why this player goes nowhere with other bots now. Members keep up with each other, so an outing would take a
-    /// farmer off the train, and the others would stand around while one trades.
-    fn unwilling(&self, v: &PlayerView) -> Option<&'static str> {
+    /// Why this player goes nowhere with other bots now. Members keep up with each other, so any other outing would take
+    /// a farmer off the train, and the others would stand around while one trades.
+    fn unwilling(&self, v: &PlayerView, purpose: Purpose) -> Option<&'static str> {
         let errand = matches!(
             self.plan.owner(),
             Some(plan::Owner::Trade | plan::Owner::Bank)
         );
-        if self.prefers_godlands(v) {
+        if self.prefers_godlands(v) && purpose != Purpose::Godlands {
             Some("prefers_godlands")
         } else {
             errand.then_some("on_an_errand")
@@ -1052,6 +1095,10 @@ impl Brain {
     }
     pub(super) fn outing(&self) -> Option<&Adventure> {
         self.group.as_ref().filter(|g| !g.finished)
+    }
+    /// Farming gods with other bots. The train keeps them together, so nobody is held to more than that.
+    pub(super) fn farming_together(&self) -> bool {
+        (self.outing()).is_some_and(|g| g.guest.is_none() && g.purpose == Purpose::Godlands)
     }
     /// The person this player is out with.
     pub(super) fn guest(&self) -> Option<i32> {
@@ -1069,7 +1116,9 @@ impl Brain {
     }
     /// The bot furthest behind, for whom the bot in the lead holds a door. Those closer see it go in.
     pub(super) fn straggler(&self, v: &PlayerView) -> Option<(i32, Pos)> {
-        let trip = self.outing().filter(|_| self.leader().is_none())?;
+        // Nobody waits among the gods; whoever of the farmers wants to come sees it go in.
+        let waits = !self.farming_together() || v.map.template.as_deref() == Some("nexus");
+        let trip = (self.outing()).filter(|_| waits && self.leader().is_none())?;
         (v.player_markers.iter())
             .filter(|m| {
                 m.id != v.session.player && trip.members.iter().any(|p| p.account == m.account)

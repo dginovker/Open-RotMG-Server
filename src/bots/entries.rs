@@ -11,6 +11,7 @@ impl Entries {
         &mut self,
         v: &PlayerView,
         eligible: &BTreeSet<i32>,
+        company: Option<&[adventures::Member]>,
         rng: &mut impl Rng,
     ) -> Option<i32> {
         if self.target.as_ref().is_some_and(|e| {
@@ -32,6 +33,7 @@ impl Entries {
                 || e.expires_ms <= v.elapsed_ms
                 || e.account <= 0
                 || e.account == v.session.account
+                || company.is_some_and(|c| c.iter().all(|m| m.account != e.account))
                 || !eligible.contains(&e.portal)
                 || !v
                     .objects
@@ -78,7 +80,7 @@ impl Brain {
         if v.lifecycle.busy
             || self.agreement.is_some()
             || self.companion.is_some()
-            || self.group.is_some()
+            || self.group.is_some() && !self.farming_together()
             || self.proposing
             || self
                 .offered
@@ -108,6 +110,17 @@ impl Brain {
         {
             return None;
         }
+        let company = self.outing().map(|g| g.members.clone());
+        if let Some(company) = &company {
+            // Even if all of them go, the train keeps five.
+            let train = self.crowd.train(v).members;
+            let staying = v.player_markers.iter().filter(|p| {
+                train.iter().any(|m| m.0 == p.id) && company.iter().all(|m| m.account != p.account)
+            });
+            if staying.count() < 5 {
+                return None;
+            }
+        }
         let farmer = self.farms_godlands(v);
         let eligible = v
             .objects
@@ -123,6 +136,6 @@ impl Brain {
             })
             .map(|p| p.id)
             .collect();
-        self.entries.choose(v, &eligible, &mut self.rng)
+        (self.entries).choose(v, &eligible, company.as_deref(), &mut self.rng)
     }
 }

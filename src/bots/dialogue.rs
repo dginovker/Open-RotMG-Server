@@ -877,6 +877,7 @@ impl Brain {
             return Some(why);
         }
         if let Some(g) = self.group.as_ref().filter(|g| !g.finished)
+            && !self.farming_together()
             && !self.grouped(v, name)
         {
             let others = g.members.iter().map(|m| m.name.as_str());
