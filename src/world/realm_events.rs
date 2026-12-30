@@ -134,7 +134,7 @@ impl World {
                 return Ok(EventAdmission::Miss);
             }
         } else {
-            if self.event_reserves.is_empty() || !self.event_rng.gen_bool(0.25) {
+            if self.event_reserves.is_empty() || !self.event_rng.gen_bool(std::env::var("SOAK_EVENTS").map_or(0.25, |r| r.parse().expect("SOAK_EVENTS"))) {
                 return Ok(EventAdmission::Miss);
             }
             self.event_waiting = Some(source);
