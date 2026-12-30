@@ -309,6 +309,7 @@ impl Brain {
             return;
         };
         let (id, at) = (leader.id, leader.position);
+        let safe = self.follows_to(v, c, at);
         let distance = at.distance(v.position);
         let hurt = (v.objects.iter()).any(|o| o.id == id && o.hp > 0 && o.hp * 2 < o.max_hp);
         // Live, Dec 29 2026: a bot hunted twelve tiles away from its person and walked back every two seconds.
@@ -329,6 +330,7 @@ impl Brain {
             }
             // Bots look after themselves; nobody walks up to a fight that already goes badly for a friend.
             if hurt
+                || !safe
                 || s.health < 0.75
                 || !peaceful(&s.enemies, v.position)
                 || events::shared(v.map.template.as_deref())
@@ -382,7 +384,7 @@ impl Brain {
         }
         // In a dungeon whatever is at hand comes before catching up.
         let occupied = dungeon && (s.health < 0.75 || at_hand);
-        if trailing && !occupied && self.follows_to(v, c, at) {
+        if trailing && !occupied && safe {
             // The way to a dungeon's boss scores 105 once a player is on it.
             choices.push((if dungeon { 106. } else { 96. }, Goal::Follow(id), at));
         }
@@ -410,7 +412,11 @@ impl Brain {
     fn follows_to(&self, v: &PlayerView, c: &Content, at: Pos) -> bool {
         match self.guest() {
             Some(_) => self.dares(v, c, self.heading_for(), at),
-            None => self.crowd.bands.survivable(v, at),
+            // A level 16 jumped to a familiar Godlands spot and died there in six seconds.
+            None => {
+                (v.character.level == 20 || !bands::in_godlands(v, at))
+                    && self.crowd.bands.survivable(v, at)
+            }
         }
     }
     /// The dungeon the outing is for.
@@ -438,9 +444,8 @@ impl Brain {
             })
     }
     /// Everyone lands on another beach, a thousand tiles apart. Whoever came in moments ago still stands on one.
-    fn just_landed(&self, v: &PlayerView, at: Pos) -> bool {
+    fn just_landed(&self, v: &PlayerView) -> bool {
         (self.escort.went_in).is_some_and(|since| v.elapsed_ms.saturating_sub(since) <= LANDING_MS)
-            && !bands::in_godlands(v, at)
     }
     /// Too far behind to walk back to.
     pub(super) fn leader_afar(&self, v: &PlayerView, c: &Content, s: &Scene) -> Option<i32> {
@@ -453,8 +458,7 @@ impl Brain {
             && peaceful(&s.enemies, v.position)
             && self.follows_to(v, c, leader.position)
             && (self.guest().is_some()
-                || (self.crowd.bands.teleportable(v, leader.position)
-                    || self.just_landed(v, leader.position))
+                || (self.crowd.bands.teleportable(v, leader.position) || self.just_landed(v))
                     && !events::shared(v.map.template.as_deref())))
         .then_some(leader.id)
     }

@@ -1477,6 +1477,7 @@ fn a_bot_goes_in_where_its_leader_was_seen_to_go_if_it_is_fit_for_it() {
         let (c, mut v, mut brain, mut society) = scene();
         enter(&mut v, &mut brain, world, template);
         v.character.level = level;
+        v.map.godland_tiles = Arc::default();
         for (id, x) in [(7, 14.5), (8, 30.5)] {
             portal(&mut v, id, kind, x);
             v.objects.last_mut().unwrap().name = "NexusPortal.Lich (2/85)".into();
@@ -1556,7 +1557,8 @@ fn nobody_below_twenty_teleports_after_a_friend_onto_unseen_ground_and_the_weake
         }
         let d = quest_tests::adventure(&mut brain, &v, &c);
         let teleports = matches!(d.journey, Some(Journey::Regroup(2)));
-        assert_eq!((d.goal, teleports), (Goal::Follow(2), jumps));
+        assert_eq!(teleports, jumps);
+        assert_eq!(d.goal == Goal::Follow(2), !godlands || level == 20);
     }
     let (c, mut v, mut brain, mut society) = scene();
     v.objects[0].level = Some(6);
@@ -1571,6 +1573,46 @@ fn nobody_below_twenty_teleports_after_a_friend_onto_unseen_ground_and_the_weake
         brain.crowd.bands.limit, 4,
         "who follows Rue can defend itself"
     );
+}
+
+#[test]
+fn a_level_sixteen_does_not_regroup_in_known_godlands_for_another_bot() {
+    for (level, person) in [(16, false), (16, true), (20, false)] {
+        let (c, mut v, mut brain, mut society) = scene();
+        v.character.level = level;
+        let there = Pos { x: 37.5, y: 10.5 };
+        let from = v.position;
+        v.position = there;
+        enemy(&mut v, 5, there);
+        v.objects[1].kind = c
+            .objects
+            .values()
+            .find(|o| o.enemy && o.terrain == 1)
+            .unwrap()
+            .kind;
+        observe(&mut brain, &v, &c);
+        v.objects.pop();
+        v.position = from;
+        brain.crowd.bands.limit = 4;
+        assert!(brain.crowd.bands.teleportable(&v, there));
+        stand(&mut v, there);
+        bots_out(&mut brain, &v, &mut society, RUE, 1);
+        if person {
+            brain.group.as_mut().unwrap().guest = Some(RUE);
+        }
+        for (elapsed, teleport) in [(598_000, true), (599_000, false), (609_000, true)] {
+            v.time_ms = elapsed;
+            v.map.allow_teleport = teleport;
+            let d = quest_tests::adventure(&mut brain, &v, &c);
+            let follows = person || level == 20;
+            assert_eq!(d.goal == Goal::Follow(2), follows);
+            assert_eq!(
+                matches!(d.journey, Some(Journey::Regroup(2))),
+                follows && teleport
+            );
+            brain.goal = d.goal;
+        }
+    }
 }
 
 #[test]
