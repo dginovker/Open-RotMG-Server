@@ -1,0 +1,57 @@
+[
+  {
+    "kind": "baseline",
+    "id": "realm-fsod-1",
+    "path": "realm-fsod-1.wmap",
+    "sha256": "4db1a0c911142a81679dcc9a29d44306d84954405db7086e18deb1e87ab0538d"
+  },
+  {
+    "kind": "baseline",
+    "id": "realm-fsod-2",
+    "path": "realm-fsod-2.wmap",
+    "sha256": "deae4f49a4e9b1b405c08f7157bb542540c59ddf0abb9b24d47c741da3ef4c74"
+  },
+  {
+    "kind": "baseline",
+    "id": "realm-fsod-3",
+    "path": "realm-fsod-3.wmap",
+    "sha256": "6f0bf7856b085184d81256abd9e3844fbaab8555980dfa639578a44a970a0a27"
+  },
+  {
+    "kind": "reconstruction",
+    "recipe": "world02.json",
+    "sha256": "1cc447e6f410ef163653a9f625e3ad15dfa129fc1c8f498fd702c85d59e7c496"
+  },
+  {
+    "kind": "reconstruction",
+    "recipe": "world03.json",
+    "sha256": "9d36ad4757e5fd0d9a2b04e3597f8d463d761bee2b1f91d2820485cd436e4cd1"
+  },
+  {
+    "kind": "reconstruction",
+    "recipe": "world01.json",
+    "sha256": "7c1e09fc74a3fbbdcebcb04e1664b18818373a302c5debafd78c12c24d5e8489"
+  },
+  {
+    "kind": "reconstruction",
+    "recipe": "world09.json",
+    "sha256": "67cabf6ff5a1d5f886b238739cab5ae396103d3dc4bf23f783884e63af49f066"
+  },
+  {
+    "kind": "reconstruction",
+    "recipe": "world04.json",
+    "sha256": "60cecef2aabf39b80a3fbcd6d22923868205b7b696bb60dd2078ad8b3fc718c3"
+  },
+  {
+    "kind": "reconstruction",
+    "recipe": "world05.json",
+    "sha256": "9fd8d8afc2da54b51be6e9e9b2e0bd8b26665d956a88267dcbd4dc3575cd2649"
+  },
+  {"kind":"reconstruction","recipe":"world11.json","sha256":"2c555db049f215dc28b34c638f1818f4c59d150519313e876ae06b27462184a5"},
+  {"kind":"reconstruction","recipe":"world10.json","sha256":"b2c6221f3ff7100810277107581875b47f2e6e3b897e194a3074a5dda8e81e01"},
+  {"kind":"reconstruction","recipe":"world13.json","sha256":"230f4229e5cb4aa4316417f0fa707a71dc8bf26a3443aaf48867188cc3ce0f5e"},
+  {"kind":"reconstruction","recipe":"world12.json","sha256":"aa256c870048e9c7235c5ff5a5ca222a0c81fe7d7796f454ad290d93d82e28d3"},
+  {"kind":"reconstruction","recipe":"world06.json","sha256":"c726584e7bd453662e048c6b6522a912f16611c7a94c39843a54404f76e372bb"},
+  {"kind":"reconstruction","recipe":"world07.json","sha256":"1fcce4eaa7eb3a8d751063632e34a0b0b11902510f9e3a435d7d0b8ef287b266"},
+  {"kind":"reconstruction","recipe":"world08.json","sha256":"6b98871bb6d038d0fdd0ad5b7e03e0cdc0850b990ac2122c5361adaa559be475"}
+]
