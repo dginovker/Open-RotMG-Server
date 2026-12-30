@@ -2993,6 +2993,7 @@ impl Brain {
         {
             let needs_mana = v.character.items[1] >= 0
                 && v.character.mp / 2 < content.get(v.character.items[1] as u16)?.mana_cost;
+            let slots = &content.get(v.character.class)?.slots;
             for bag in v
                 .objects
                 .iter()
@@ -3015,14 +3016,14 @@ impl Brain {
                     )?
                     .is_some()
                 {
-                    // A distant objective must not outrank replenishing an exhausted ability.
-                    let replenishing = needs_mana
-                        && peaceful(enemies, v.position)
-                        && bag
-                            .contents
-                            .iter()
-                            .filter(|kind| **kind >= 0)
-                            .any(|kind| content.objects[&(*kind as u16)].activate == "Magic");
+                    // A distant objective must not outrank replenishing an exhausted ability or gear for an empty slot.
+                    let replenishing = peaceful(enemies, v.position)
+                        && bag.contents.iter().filter(|kind| **kind >= 0).any(|kind| {
+                            let item = &content.objects[&(*kind as u16)];
+                            needs_mana && item.activate == "Magic"
+                                || (slots[..4].iter().zip(&v.character.items))
+                                    .any(|(slot, worn)| *worn < 0 && *slot == item.slot_type)
+                        });
                     let score = if replenishing {
                         98.
                     } else if bag
