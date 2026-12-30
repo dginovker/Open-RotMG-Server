@@ -1,0 +1,40 @@
+name: Bot test build
+run-name: Build ${{ inputs.source || 'main 480eadd3' }}
+on:
+  workflow_dispatch:
+    inputs:
+      source: {description: Commit to build, required: true}
+  push: {branches: [ci/bots], paths: [.github/workflows/build.yml]}
+permissions: {contents: read}
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env: {RUSTFLAGS: -C target-cpu=x86-64-v3}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with: {ref: "${{ inputs.source || '480eadd3b9ee7474e961396f22075efca69205dd' }}", persist-credentials: false}
+      - run: cat rust-toolchain.toml && rustup toolchain install && rustc -vV
+      - id: cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with: &cache
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            target
+          key: bots-v3-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      # The server itself is one crate that every commit changes, so only its dependencies are worth keeping.
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mv src ../src && mkdir src && echo 'fn main() {}' > src/main.rs
+          cargo build --release --locked
+          rm -rf src target/release/openrotmg* target/release/deps/openrotmg* target/release/.fingerprint/openrotmg* && mv ../src src
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with: *cache
+      - run: |
+          cargo build --release --locked --bin openrotmg
+          mkdir out && cp -r target/release/openrotmg data out/
+          sha256sum out/openrotmg
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: openrotmg, path: out, retention-days: 14, if-no-files-found: error}
