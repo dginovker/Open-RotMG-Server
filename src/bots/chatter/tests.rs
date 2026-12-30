@@ -12,7 +12,6 @@ fn sample(turn: &Turn, on: Trigger, c: &Content) -> Values {
         (Blank::Item, "dhide"),
         (Blank::Boss, "cube god"),
         (Blank::Drank, "def"),
-        (Blank::OldClass, "rogue"),
         (Blank::Dungeon, "snake"),
     ]
     .map(|(slot, word)| (slot, Value::Word(word.into())))
@@ -30,7 +29,6 @@ fn sample(turn: &Turn, on: Trigger, c: &Content) -> Values {
         Blank::Tier,
         Blank::Hp,
         Blank::DrankLeft,
-        Blank::OldLevel,
         Blank::Minutes,
     ];
     values.extend(numbers.map(|slot| (slot, Value::Number(7))));
@@ -43,7 +41,7 @@ fn sample(turn: &Turn, on: Trigger, c: &Content) -> Values {
                 Blank::Dungeon => c.objects.keys().any(|k| {
                     calls::announcement(*k).is_some_and(|call| call.split(' ').next() == Some(word))
                 }),
-                Blank::Class | Blank::MyClass | Blank::OldClass => c
+                Blank::Class | Blank::MyClass => c
                     .classes
                     .keys()
                     .any(|k| c.objects[k].name.to_lowercase() == *word),
@@ -161,6 +159,11 @@ struct Crowd {
     bond: usize,
     /// How many times a bot had to find its own words.
     asked: usize,
+    /// Whether a person is near, and the model has time for small talk.
+    heard: bool,
+    leisure: bool,
+    /// Who was asked for words about whose news.
+    news: Vec<(i32, i32, String)>,
 }
 impl Crowd {
     fn new(size: i32) -> Self {
@@ -183,6 +186,9 @@ impl Crowd {
             died: false,
             bond: 0,
             asked: 0,
+            heard: true,
+            leisure: true,
+            news: Vec::new(),
         };
         crowd.tick();
         crowd
@@ -219,6 +225,8 @@ impl Crowd {
                 talkativeness: self.talkativeness,
                 bond: &|_| self.bond,
                 died: self.died,
+                heard: self.heard,
+                leisure: &|| self.leisure,
             };
             let free = if calm(v, &self.c) {
                 Free::Yes
@@ -234,6 +242,9 @@ impl Crowd {
                 }
                 Cue::Think(..) => {
                     self.asked += 1;
+                    if let Some(Topic::News { teller, told }) = self.stage.topic(account) {
+                        self.news.push((account, teller, told));
+                    }
                     let words = format!("noo {}", self.asked);
                     self.stage.found(account, Ok((words, 0)), now);
                 }
@@ -345,7 +356,7 @@ fn a_looted_potion_starts_one_exchange_and_an_unlooted_one_starts_none() {
 #[test]
 fn every_kind_of_event_is_noticed_with_its_own_facts() {
     type Happen = fn(&mut Crowd);
-    let cases: [(&str, &str, &str, Happen); 9] = [
+    let cases: [(&str, &str, &str, Happen); 8] = [
         ("level_up", "{level}", "15", |crowd| {
             crowd.views[0].character.level = 15;
         }),
@@ -376,16 +387,6 @@ fn every_kind_of_event_is_noticed_with_its_own_facts() {
             let ch = &mut crowd.views[0].character;
             (ch.items[4], ch.base_stats[2]) = (-1, cap - 1);
         }),
-        (
-            "reborn",
-            "{old_level} {old_class} {level}",
-            "14 wizard 1",
-            |crowd| {
-                crowd.died = true;
-                crowd.views[0].session.character = 99;
-                crowd.views[0].character.level = 1;
-            },
-        ),
         ("portal", "{dungeon}", "snake", |crowd| {
             let mut portal = object(904, 0x718, crowd.views[0].position);
             portal.usable = true;
@@ -908,4 +909,129 @@ fn overlapping_notices_never_lend_a_stranger_someone_elses_gear_or_reply() {
         .unwrap();
     assert!(crowd.run(20).is_empty());
     assert_eq!(crowd.asked, 0);
+}
+
+impl Crowd {
+    fn travel(&mut self, template: &str, world: i32) {
+        for v in &mut self.views {
+            (v.map.template, v.session.world) = (Some(template.into()), world);
+        }
+        self.tick();
+    }
+}
+const NEWS: &str = r#"[{"id":"news","on":"news","turns":[{"by":"opener"},{"by":"other"}]}]"#;
+
+#[test]
+fn a_find_is_told_in_the_nexus_once_while_it_is_true_a_person_hears_it_and_the_model_has_time() {
+    let trips = |heard: bool, leisure: bool, keeps: bool| {
+        let mut crowd = Crowd::new(2);
+        crowd.play(NEWS);
+        (crowd.heard, crowd.leisure) = (heard, leisure);
+        let blade = crowd.c.objects.values().find(|o| o.name == "Demon Blade");
+        let blade = i32::from(blade.unwrap().kind);
+        for _ in 0..8 {
+            crowd.travel("realm", 1);
+            crowd.loot(0, blade);
+            crowd.tick();
+            let lose = |crowd: &mut Crowd| {
+                let items = crowd.views[0].character.items.iter_mut();
+                items.filter(|k| **k == blade).for_each(|k| *k = -1);
+            };
+            if !keeps {
+                lose(&mut crowd);
+            }
+            crowd.travel("nexus", -2);
+            crowd.run(200);
+            lose(&mut crowd);
+        }
+        crowd.news
+    };
+    let told = trips(true, true, true);
+    let own = told.iter().filter(|(account, teller, _)| account == teller);
+    assert!((4..=8).contains(&own.count()), "{told:?}");
+    for (_, teller, told) in &told {
+        assert_eq!(*teller, 1);
+        assert_eq!(told, "You found a Demon Blade and still carry it.");
+    }
+    for (heard, leisure, keeps) in [
+        (false, true, true),
+        (true, false, true),
+        (true, true, false),
+    ] {
+        assert_eq!(
+            trips(heard, leisure, keeps),
+            [],
+            "{heard} {leisure} {keeps}"
+        );
+    }
+}
+
+#[test]
+fn a_death_an_escape_and_a_cleared_dungeon_are_news_and_old_news_is_forgotten() {
+    type Happen = fn(&mut Crowd);
+    let cases: [(&str, Happen); 3] = [
+        (
+            "Your level 14 wizard just died for good, with all it carried. You start over with a new level 1 Wizard.",
+            |crowd| {
+                crowd.died = true;
+                crowd.views[0].session.character = 99;
+                crowd.views[0].character.level = 1;
+            },
+        ),
+        ("You nearly died out there: 40 of ", |crowd| {
+            crowd.views[0].character.hp = 40;
+            crowd.tick();
+            crowd.views[0].character.hp = 500;
+        }),
+        ("You just finished a Snake Pit.", |crowd| {
+            crowd.views[0].character.clears[1] += 1;
+        }),
+    ];
+    for (expected, happen) in cases {
+        for late in [false, true] {
+            let mut crowd = Crowd::new(2);
+            crowd.travel("realm", 1);
+            happen(&mut crowd);
+            crowd.tick();
+            let at = crowd.views[0].elapsed_ms;
+            for v in &mut crowd.views {
+                v.elapsed_ms += if late { NEWS_MS } else { 0 };
+            }
+            crowd.travel("nexus", -2);
+            let watch = &crowd.stage.watches[&1];
+            let news = watch.news.as_ref().map(|(when, f)| (*when, f.told.clone()));
+            if late {
+                assert_eq!(news, None);
+            } else {
+                let (when, told) = news.unwrap();
+                assert!(when <= at && told.starts_with(expected), "{told}");
+            }
+        }
+    }
+}
+
+#[test]
+fn only_the_teller_knows_more_than_what_was_said() {
+    let (c, mut v) = quest_tests::fixture();
+    let mut brain = Brain::new(ARCHETYPES[0], &v);
+    v.player_markers = vec![crate::world::view::PlayerMarker {
+        id: 9,
+        account: 2,
+        name: "Biceps".into(),
+        position: v.position,
+    }];
+    let told = "You just finished a Snake Pit.".to_owned();
+    let mut asked = |teller, said: &[(i32, String)]| {
+        let topic = Topic::News {
+            teller,
+            told: told.clone(),
+        };
+        let request = brain.topic_request(&v, &c, &topic, said, 0).unwrap();
+        request.payload["scene"]["messages"].to_string()
+    };
+    let own = asked(v.session.account, &[]);
+    assert!(own.contains(&told) && own.contains("You just came back to the Nexus"));
+    let other = asked(2, &[(2, "pit ez".into())]);
+    assert!(other.contains("Biceps: pit ez") && other.contains("You don't know Biceps"));
+    assert!(!other.contains(&told), "{other}");
 }

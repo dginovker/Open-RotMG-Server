@@ -605,22 +605,15 @@ impl Brain {
         }
         Ok(serde_json::json!({"messages":messages,"said":said}))
     }
-    /// Asks for this player's own reaction to a death, from what it knows of it and what was said about it since.
-    pub(super) fn mourning_request(
+    /// Asks for this player's own words about a topic, from what it knows of it and what was said about it since.
+    pub(super) fn topic_request(
         &mut self,
         v: &PlayerView,
         content: &Content,
-        death: &chatter::Death,
+        topic: &chatter::Topic,
         said: &[(i32, String)],
         wait: u64,
     ) -> Result<dialogue::Request> {
-        let chatter::Death {
-            victim,
-            level,
-            killer,
-            ..
-        } = death;
-        let notice = format!("{victim} died at level {level}, killed by {killer}");
         let mut facts = format!(
             "You: {}, level {} {}, playing right now.\nTyping style: {}.\n",
             self.mind.market.name,
@@ -628,42 +621,76 @@ impl Brain {
             content.get(v.character.class)?.name,
             typing(&self.profile)
         );
-        facts += &format!(
-            "The game just told everyone here: {notice}. A dead character is gone for good, with all it carried.\n"
-        );
-        if let Some((class, gear)) = &death.seen {
-            let gear = gear.iter().filter_map(|k| u16::try_from(*k).ok());
-            let gear = gear.map(|k| content.get(k).map(|o| o.name.as_str()));
-            facts += &format!(
-                "You were close by. {victim} was a {} wearing {}.\n",
-                content.get(*class)?.name,
-                gear.collect::<Result<Vec<_>>>()?.join(", ")
-            );
-        } else {
-            facts += "You were somewhere else and did not see it.\n";
-        }
-        let known = self.mind.social.episodes.iter().find(|e| &e.name == victim);
-        let mut memories = known.map_or(vec![], |e| self.memories(e.account, false));
-        memories.retain(|m| *m != "i saw u die");
-        let company = (self.group.iter())
-            .flat_map(|g| &g.members)
-            .any(|m| &m.name == victim);
-        if company {
-            memories.push("we were playing together just now");
-        }
-        facts += &if memories.is_empty() {
-            format!("You don't know {victim}.\n")
-        } else {
-            format!(
-                "You remember, with \"u\" for {victim}: {}.\n",
-                memories.join("; ")
-            )
+        let (subject, opening, about) = match topic {
+            chatter::Topic::Death(death) => {
+                let chatter::Death {
+                    victim,
+                    level,
+                    killer,
+                    ..
+                } = death;
+                let notice = format!("{victim} died at level {level}, killed by {killer}");
+                facts += &format!(
+                    "The game just told everyone here: {notice}. A dead character is gone for good, with all it carried.\n"
+                );
+                if let Some((class, gear)) = &death.seen {
+                    let gear = gear.iter().filter_map(|k| u16::try_from(*k).ok());
+                    let gear = gear.map(|k| content.get(k).map(|o| o.name.as_str()));
+                    facts += &format!(
+                        "You were close by. {victim} was a {} wearing {}.\n",
+                        content.get(*class)?.name,
+                        gear.collect::<Result<Vec<_>>>()?.join(", ")
+                    );
+                } else {
+                    facts += "You were somewhere else and did not see it.\n";
+                }
+                let opening = format!("(The game to everyone: {notice})");
+                (victim, opening, Some(victim.as_str()))
+            }
+            chatter::Topic::News { teller, told } if *teller == v.session.account => {
+                facts += &format!(
+                    "You are back in the Nexus, where people stand around between runs. {told} That is all there is to tell.\n\
+                     Say to everyone, in one to five words, what you would mumble about it while doing something else. No greeting, no advice.\n"
+                );
+                (told, "(You just came back to the Nexus.)".into(), None)
+            }
+            chatter::Topic::News { teller, told } => {
+                let name = v.player_markers.iter().find(|m| m.account == *teller);
+                let name = name.context("teller left the Nexus")?.name.as_str();
+                facts += &format!(
+                    "You are in the Nexus. {name} just came back from a run and says something about it.\n"
+                );
+                (told, String::new(), Some(name))
+            }
         };
-        facts += "Say to everyone, in one to six words, what comes to your mind about this death: shock, pity, a question, a warning or a short laugh, seldom just \"rip\". \
+        if let Some(name) = about {
+            let known = self.mind.social.episodes.iter().find(|e| e.name == name);
+            let mut memories = known.map_or(vec![], |e| self.memories(e.account, false));
+            memories.retain(|m| *m != "i saw u die");
+            let company = (self.group.iter())
+                .flat_map(|g| &g.members)
+                .any(|m| m.name == name);
+            if company {
+                memories.push("we were playing together just now");
+            }
+            facts += &if memories.is_empty() {
+                format!("You don't know {name}.\n")
+            } else {
+                format!(
+                    "You remember, with \"u\" for {name}: {}.\n",
+                    memories.join("; ")
+                )
+            };
+        }
+        facts += if let chatter::Topic::Death(_) = topic {
+            "Say to everyone, in one to six words, what comes to your mind about this death: shock, pity, a question, a warning or a short laugh, seldom just \"rip\". \
             If others already said something, answer that. Never be cruel, and don't talk about yourself. \
-            You know nothing about how it happened, or about them, except what is written here: never claim to have seen, done or known more.\n";
+            You know nothing about how it happened, or about them, except what is written here: never claim to have seen, done or known more.\n"
+        } else {
+            "If someone said something, answer that in one to five words. You know nothing more than what is written here.\n"
+        };
         let mut messages = vec![serde_json::json!({"role":"user","content":facts})];
-        let mut heard = format!("(The game to everyone: {notice})");
+        let mut heard = opening.clone();
         for (n, (account, line)) in said.iter().enumerate() {
             if *account == v.session.account {
                 messages
@@ -678,10 +705,10 @@ impl Brain {
         heard += "\nPossible choices: talk.";
         messages.push(serde_json::json!({"role":"user","content":heard.trim_start()}));
         let lines: Vec<_> = said.iter().map(|(_, line)| line).collect();
-        let message = lines.last().map_or(notice.as_str(), |line| line.as_str());
+        let message = lines.last().map_or(opening.as_str(), |line| line.as_str());
         Ok(dialogue::Request {
             speaker: v.session.player,
-            name: victim.clone(),
+            name: subject.clone(),
             session: self.session,
             created: std::time::Instant::now(),
             heard: self.reads("") + wait,

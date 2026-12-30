@@ -1,5 +1,6 @@
 //! Short exchanges between bots, each started by something that just happened to one of them. Their lines are authored,
-//! except that a death is talked about in each bot's own words.
+//! except that a death and news from outside the Nexus are
+//! talked about in each bot's own words.
 use super::*;
 use composer::Source;
 use serde::{Deserialize, de::IntoDeserializer};
@@ -15,6 +16,8 @@ const IDLE_GAP_MS: u64 = 120_000;
 const RANGE: f32 = 12.;
 /// One Realm sees about 15 deaths an hour, so not every one is talked about.
 const MOURNING_MS: u64 = 120_000;
+/// What happened out there is no news after this long.
+const NEWS_MS: u64 = 15 * 60_000;
 /// Nobody starts answering from the edge of range; one step away would lose the exchange.
 const ANSWER_RANGE: f32 = 8.;
 /// Nexus chat carries 15 tiles, so nobody hears two speakers this far apart.
@@ -70,7 +73,6 @@ struct When {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Place {
-    Nexus,
     /// Anywhere in a Realm, Godlands included.
     Realm,
     Godlands,
@@ -100,8 +102,8 @@ enum Trigger {
     FullPack,
     /// `drank`, `drank_left`: a stat potion used; 0 left means that stat is maxed.
     Drank,
-    /// `old_level`, `old_class`: the character that died before this one.
-    Reborn,
+    /// What happened to it since it last stood in the Nexus.
+    News,
     /// `dungeon`: an open portal in sight.
     Portal,
     /// `item`, `tier`: worn by the `other` bot and well above the opener's own.
@@ -117,11 +119,14 @@ impl Trigger {
             Self::CloseCall => &[Hp],
             Self::BossDown => &[Boss],
             Self::Drank => &[Drank, DrankLeft],
-            Self::Reborn => &[OldLevel, OldClass],
             Self::Portal => &[Dungeon],
             Self::Quiet => &[Minutes],
-            Self::LevelUp | Self::FullPack | Self::Death => &[],
+            Self::LevelUp | Self::FullPack | Self::Death | Self::News => &[],
         }
+    }
+    /// Whether the speakers find their own words.
+    fn own_words(self) -> bool {
+        matches!(self, Self::Death | Self::News)
     }
     fn idle(self) -> bool {
         matches!(self, Self::GearSeen | Self::Quiet)
@@ -156,8 +161,6 @@ enum Blank {
     Boss,
     Drank,
     DrankLeft,
-    OldLevel,
-    OldClass,
     Dungeon,
     Minutes,
 }
@@ -175,16 +178,7 @@ impl Blank {
         use Blank::*;
         matches!(
             self,
-            Name | Class
-                | Need
-                | MyClass
-                | MyNeed
-                | Other
-                | Item
-                | Boss
-                | Drank
-                | OldClass
-                | Dungeon
+            Name | Class | Need | MyClass | MyNeed | Other | Item | Boss | Drank | Dungeon
         )
     }
 }
@@ -283,7 +277,6 @@ impl Place {
     fn holds(self, v: &PlayerView) -> bool {
         let template = v.map.template.as_deref();
         match self {
-            Self::Nexus => template == Some("nexus"),
             Self::Realm => template == Some("realm"),
             Self::Godlands => template == Some("realm") && bands::in_godlands(v, v.position),
             Self::Dungeon => Brain::in_dungeon(v),
@@ -332,7 +325,7 @@ impl Scene {
         }
         for turn in &self.turns {
             ensure!(
-                !turn.say.is_empty() || self.on == Trigger::Death,
+                !turn.say.is_empty() || self.on.own_words(),
                 "a turn has nothing to say"
             );
             ensure!(
@@ -398,6 +391,14 @@ struct Fact {
     proof: Proof,
     /// How much it is worth talking about, 0 to 1.
     stir: f32,
+    /// News as the model is told it.
+    told: String,
+}
+/// What speakers find their own words for.
+#[derive(Clone, Debug)]
+pub(super) enum Topic {
+    Death(Death),
+    News { teller: i32, told: String },
 }
 /// Someone's death as one player knows it: from the notice everybody reads, and from what it saw itself.
 #[derive(Clone, Debug)]
@@ -442,6 +443,39 @@ impl Fact {
             item: None,
             proof,
             stir: 0.5,
+            told: String::new(),
+        }
+    }
+    fn news(proof: Proof, stir: f32, told: String) -> Self {
+        let mut fact = Self::new(Trigger::News, proof, []);
+        (fact.stir, fact.told) = (stir, told);
+        fact
+    }
+    /// The same event as something to tell back in the Nexus, if anyone would bother.
+    fn retold(&self, v: &PlayerView, c: &Content) -> Option<Self> {
+        match self.on {
+            Trigger::CloseCall => Some(Self::news(
+                Proof::Standing,
+                0.5,
+                format!(
+                    "You nearly died out there: {} of {} hp left.",
+                    number(&self.values, Blank::Hp),
+                    v.character.stats[0]
+                ),
+            )),
+            Trigger::Loot => {
+                let kind = self.item?;
+                let item = &c.objects[&(kind as u16)];
+                let stir = match item.tier {
+                    _ if item.consumable => 0.4,
+                    None => 0.9,
+                    Some(tier) if tier >= if item.slot_type == 9 { 5 } else { 10 } => 0.7,
+                    Some(_) => return None,
+                };
+                let told = format!("You found a {} and still carry it.", item.name);
+                Some(Self::news(Proof::Holds(kind), stir, told))
+            }
+            _ => None,
         }
     }
     fn about(on: Trigger, proof: Proof, kind: i32, c: &Content) -> Result<Self> {
@@ -559,6 +593,9 @@ struct Watch {
     near: BTreeMap<String, (u64, u16, Vec<i32>)>,
     notice: Option<(String, i32, String, u64)>,
     death: Option<Death>,
+    clears: [u64; crate::dungeon::DUNGEONS.len()],
+    /// The best thing to tell in the Nexus, and when it happened.
+    news: Option<(u64, Fact)>,
     /// What happened and when, kept until the bot is calm enough to talk.
     recent: Vec<(u64, Fact)>,
     small_talk: u64,
@@ -595,6 +632,8 @@ impl Watch {
                 .collect(),
             notice: None,
             death: None,
+            clears: v.character.clears,
+            news: None,
             recent: Vec::new(),
             small_talk: v.elapsed_ms + 60_000 + v.session.account as u64 % 60 * 1000,
         }
@@ -620,16 +659,20 @@ impl Watch {
         }
         if self.session.2 != now.session.2 {
             if me.died {
-                let old = [
-                    (Blank::OldLevel, self.standing[&Blank::Level].clone()),
-                    (Blank::OldClass, self.standing[&Blank::Class].clone()),
-                ];
-                now.recent
-                    .push((now.at, Fact::new(Trigger::Reborn, Proof::Standing, old)));
+                let word = |slot| &self.standing[&slot];
+                let told = format!(
+                    "Your level {} {} just died for good, with all it carried. You start over with a new level {} {}.",
+                    word(Blank::Level),
+                    word(Blank::Class),
+                    v.character.level,
+                    c.objects[&v.character.class].name
+                );
+                now.news = Some((now.at, Fact::news(Proof::Standing, 0.9, told)));
             }
             *self = now;
             return Ok(());
         }
+        let nexus = v.map.template.as_deref() == Some("nexus");
         if v.character.level > number(&self.standing, Blank::Level) {
             facts.push(Fact::new(Trigger::LevelUp, Proof::Standing, []));
         }
@@ -741,12 +784,30 @@ impl Watch {
         if now.at >= now.small_talk {
             now.small_talk = now.at + 60_000;
             let minutes = ((now.at - now.since) / 60_000) as i32;
-            facts.push(Fact::new(
-                Trigger::Quiet,
-                Proof::Standing,
-                [(Blank::Minutes, Value::Number(minutes))],
-            ));
+            if !nexus {
+                facts.push(Fact::new(
+                    Trigger::Quiet,
+                    Proof::Standing,
+                    [(Blank::Minutes, Value::Number(minutes))],
+                ));
+            }
             facts.extend(gear_seen(v, c)?);
+        }
+        let news = self.news.take().filter(|(at, _)| now.at < at + NEWS_MS);
+        let mut retold: Vec<_> = facts.iter().filter_map(|f| f.retold(v, c)).collect();
+        let cleared = (0..now.clears.len()).find(|i| now.clears[*i] > self.clears[*i]);
+        retold.extend(cleared.map(|i| {
+            let told = format!("You just finished a {}.", crate::dungeon::DUNGEONS[i].2);
+            Fact::news(Proof::Standing, 0.6, told)
+        }));
+        now.news = (news.into_iter())
+            .chain(retold.into_iter().map(|fact| (now.at, fact)))
+            .max_by(|(_, a), (_, b)| a.stir.total_cmp(&b.stir));
+        if nexus {
+            facts.retain(|f| f.on != Trigger::CloseCall);
+            // Nobody tells it at the door.
+            let settled = now.since + 5000 + v.session.account as u64 % 20 * 1000;
+            facts.extend((now.news.take_if(|_| now.at >= settled)).map(|(_, fact)| fact));
         }
         now.recent = std::mem::take(&mut self.recent);
         now.recent
@@ -810,7 +871,7 @@ enum Cue {
     /// Its line has to wait for a safe moment.
     Later(String),
     Say(String, Option<u64>),
-    /// Find words for a death, given what was said about it and how long it takes to read that.
+    /// Find words for its topic, given what was said about it and how long it takes to read that.
     Think(Vec<(i32, String)>, u64),
 }
 impl Performance {
@@ -996,6 +1057,11 @@ impl Stage {
         let death = (recent.iter().rev())
             .find(|(_, f)| f.on == Trigger::Death)
             .cloned();
+        let news = recent.iter().find(|(_, f)| f.on == Trigger::News);
+        let willing = news.map_or(me.talkativeness, |(_, f)| {
+            f.stir * (0.5 + 0.5 * me.talkativeness)
+        });
+        let news = news.is_some();
         let silent = if let Some((_, fact)) = &death {
             let chance = fact.stir * (0.5 + 0.5 * me.talkativeness);
             if self.mourned.contains_key(&world) {
@@ -1005,12 +1071,16 @@ impl Stage {
             } else {
                 None
             }
+        } else if news && !me.heard {
+            Some("silent: no person to hear the news")
         } else if !company {
             Some("silent: alone")
         } else if self.playing.iter().any(|p| p.hears(world, position)) {
             Some("silent: others talking")
-        } else if rng.gen_range(0.0..1.0) >= me.talkativeness {
+        } else if rng.gen_range(0.0..1.0) >= willing {
             Some("silent: shy")
+        } else if news && !(me.leisure)() {
+            Some("silent: no model for the news")
         } else {
             None
         };
@@ -1077,6 +1147,14 @@ impl Stage {
                 .or_default() += 1;
         }
     }
+    fn topic(&self, account: i32) -> Option<Topic> {
+        let p = &self.playing[self.speaking(account)?];
+        if p.scene.on == Trigger::News {
+            let (teller, told) = (p.cast[&Role::Opener], p.fact.told.clone());
+            return Some(Topic::News { teller, told });
+        }
+        self.watches[&account].death.clone().map(Topic::Death)
+    }
     fn speaking(&self, account: i32) -> Option<usize> {
         self.playing
             .iter()
@@ -1129,7 +1207,7 @@ impl Stage {
             Err("no_longer_true")
         }
     }
-    /// The words this bot found for a death, or why it has none.
+    /// The words this bot found, or why it has none.
     fn found(&mut self, account: i32, words: Result<(String, u64), &'static str>, now: u64) {
         let Some(i) = self.speaking(account) else {
             return;
@@ -1246,6 +1324,10 @@ struct Speaker<'a> {
     bond: &'a dyn Fn(&str) -> usize,
     /// Its previous character's death was recorded moments ago.
     died: bool,
+    /// A person is near enough to read what it says.
+    heard: bool,
+    /// Whether the model has requests to spare for small talk.
+    leisure: &'a dyn Fn() -> bool,
 }
 
 impl Brain {
@@ -1261,23 +1343,30 @@ impl Brain {
             .find(|e| e.name == name && !matches!(e.interaction, social::Interaction::SawDie));
         known.map_or(0, |e| social.bond(e.account))
     }
-    /// Asks the model for this bot's own words about a death; nothing while it thinks.
+    /// Asks the model for this bot's own words about something; nothing while it thinks.
     async fn mourn(
         &mut self,
         app: &crate::server::App,
         v: &PlayerView,
-        death: &Death,
+        topic: &Topic,
         said: &[(i32, String)],
         wait: u64,
     ) -> Result<Option<Result<(String, u64), &'static str>>> {
-        // Words begun for an exchange that ended meanwhile are about someone else.
-        self.mourning.take_if(|p| p.request.name != death.victim);
+        // Words begun for an exchange that ended meanwhile are about something else.
+        let subject = match topic {
+            Topic::Death(death) => &death.victim,
+            Topic::News { told, .. } => told,
+        };
+        self.mourning.take_if(|p| &p.request.name != subject);
         let Some(pending) = &self.mourning else {
-            let service = (app.dialogue.clone()).filter(|service| service.automatic_available());
+            let service = (app.dialogue.clone()).filter(|service| match topic {
+                Topic::Death(_) => service.automatic_available(),
+                Topic::News { .. } => service.leisure(),
+            });
             let Some(service) = service else {
                 return Ok(Some(Err("no_model")));
             };
-            let request = self.mourning_request(v, &app.content, death, said, wait)?;
+            let request = self.topic_request(v, &app.content, topic, said, wait)?;
             self.mourning = Some(dialogue::Pending::start(service, request, self.profile));
             return Ok(None);
         };
@@ -1309,7 +1398,7 @@ pub(super) async fn perform(
         true if steady(v) && !brain.pressed => Free::Lull,
         _ => Free::No,
     };
-    let (cue, death) = {
+    let (cue, topic) = {
         let bond = |name: &str| brain.bond_with(name);
         let me =
             Speaker {
@@ -1319,14 +1408,15 @@ pub(super) async fn perform(
                 died: brain.plan.events.iter().any(|e| {
                     e.kind == plan::Kind::Death && plan::now().saturating_sub(e.at) < 60_000
                 }),
+                heard: v.objects.iter().any(|o| {
+                    brain.holiday.humans.contains(&o.id) && o.position.distance(v.position) < 15.
+                }),
+                leisure: &|| app.dialogue.as_ref().is_some_and(|s| s.leisure()),
             };
         let mut society = app.society.lock().expect("adventure registry poisoned");
         let cue = society.chatter.next(v, &app.content, &me, free)?;
-        let death = match &cue {
-            Cue::Think(..) => society.chatter.watches[&v.session.account].death.clone(),
-            _ => None,
-        };
-        (cue, death)
+        let topic = society.chatter.topic(v.session.account);
+        (cue, topic)
     };
     if matches!(cue, Cue::Nothing) {
         brain.mourning = None;
@@ -1344,8 +1434,8 @@ pub(super) async fn perform(
         Cue::Later(_) if kept => return brain.let_go(app).await,
         Cue::Later(_) => return Ok(()),
         Cue::Think(said, wait) => {
-            let death = death.context("words for no death")?;
-            let words = brain.mourn(app, v, &death, &said, wait).await?;
+            let topic = topic.context("words for no topic")?;
+            let words = brain.mourn(app, v, &topic, &said, wait).await?;
             if let Some(words) = words {
                 let mut society = app.society.lock().expect("adventure registry poisoned");
                 society

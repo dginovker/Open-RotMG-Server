@@ -193,6 +193,7 @@ impl std::fmt::Display for Failure {
 }
 impl std::error::Error for Failure {}
 const AUTOMATIC_BURST: f64 = 4.;
+const LEISURE_DAILY: u32 = 600;
 // A bucket of B tokens refilled at (800-B)/day can never admit more than 800 calls in any rolling day.
 const AUTOMATIC_REFILL_PER_SECOND: f64 = (800. - AUTOMATIC_BURST) / 86400.;
 struct Budget {
@@ -275,6 +276,12 @@ impl Budget {
         }
         self.calls += 1;
         self.daily += 1;
+        if self.daily == LEISURE_DAILY {
+            tracing::warn!(
+                requests = self.daily,
+                "bots stop telling news: daily model requests nearly used"
+            );
+        }
         Ok(())
     }
 }
@@ -336,6 +343,11 @@ impl Service {
             haggles: Mutex::default(),
             budget: Mutex::new(Budget::new(Instant::now())),
         })
+    }
+    /// Small talk only gets requests nobody waits for, and stops long before people could miss them.
+    pub(super) fn leisure(&self) -> bool {
+        let used = self.budget.lock().expect("dialogue budget poisoned").daily;
+        used < LEISURE_DAILY && self.slots.available_permits() == 2 && self.automatic_available()
     }
     pub(super) fn automatic_available(&self) -> bool {
         let b = self.budget.lock().expect("dialogue budget poisoned");
