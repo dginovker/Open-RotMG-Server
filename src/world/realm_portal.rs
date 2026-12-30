@@ -73,7 +73,13 @@ impl Directory {
                 "directory Nexus Realm portal",
             )?;
         let mut draw = self.portal_rng.clone();
-        let pos = self.next_realm_portal_position(&mut draw)?;
+        let placed = self.worlds[&-2].entities.values().filter(|e| e.kind == 0x712).count();
+        // The new Realm's entrance lies in front of the old one's.
+        let pos = match placed {
+            0 => Pos { x: 72.5, y: 37.5 },
+            1 => Pos { x: 72.5, y: 41.5 },
+            _ => self.next_realm_portal_position(&mut draw)?,
+        };
         let nexus = self.worlds.get_mut(&-2).context("Nexus missing")?;
         let id = nexus.insert_native_entity(
             0x712,

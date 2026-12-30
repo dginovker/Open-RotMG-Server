@@ -1515,6 +1515,34 @@ impl Directory {
                 d.next_world += 1;
                 id
             };
+            if origin == -3 {
+                let spec = std::env::var("SOAK_HEROES").context("SOAK_HEROES missing")?;
+                let world = d.worlds.get_mut(&origin).unwrap();
+                let mut keep: BTreeMap<u16, usize> = spec
+                    .split(',')
+                    .map(|p| {
+                        let (kind, n) = p.split_once(':').expect("kind:count");
+                        (u16::from_str_radix(kind, 16).unwrap(), n.parse().unwrap())
+                    })
+                    .collect();
+                for id in world.hero_identities() {
+                    match keep.get_mut(&world.entities[&id].kind) {
+                        Some(n) if *n > 0 => *n -= 1,
+                        _ => {
+                            world.remove_entity(id);
+                        }
+                    }
+                }
+                for (kind, n) in keep {
+                    for _ in 0..n {
+                        (world.event_waiting, world.event_choice) = (Some(1), Some(kind));
+                        ensure!(
+                            matches!(world.earn_realm_event(1)?, realm_events::EventAdmission::Spawned(_)),
+                            "soak hero {kind:#x} not placed"
+                        );
+                    }
+                }
+            }
             d.bind_realm_heroes(origin, d.worlds[&origin].hero_identities())?;
             let name =
                 (seed as usize % realm_portal::NAMES.len() + slot) % realm_portal::NAMES.len();
@@ -2846,6 +2874,16 @@ impl Directory {
     }
     // Another world's completion or a timer must not publish this world's queued effects early.
     fn coordinate(&mut self, ready: &[i32]) {
+        // Bots settle in the newer Realm first; then the old Realm's entrance is open to them too.
+        let opens = std::env::var("SOAK_OPENS_MIN").map_or(0, |m| m.parse::<u64>().unwrap()) * 1200;
+        if let Some(old) = self.endgame.realms.get_mut(&-3)
+            && self.tick <= opens + 1
+        {
+            old.enabled = self.tick >= opens;
+            if self.tick == opens {
+                tracing::info!("soak old Realm opened");
+            }
+        }
         self.endgame_step(ready);
         self.realm_population_step(self.clock.now());
         self.sync_realm_portal();
@@ -7662,7 +7700,21 @@ impl World {
                 let summary = serde_json::json!({"step_hz":timings["achieved_step_hz"],"lateness_over_50ms":timings["missed_tick_deadlines"],
                     "missed_by_cause":timings["counters"].as_object().map(|c|c.iter().filter(|(k,_)|k.starts_with("missed_")).map(|(k,v)|(k.clone(),v.clone())).collect::<serde_json::Map<_,_>>()),
                     "step_wall":pick("timings","step"),"step_cpu":pick("thread_cpu","step"),"cpu_wait":pick("timings","cpu_wait"),"lateness":pick("timings","scheduling_lateness")});
-                tracing::info!(target:"lag",world_id,world=%self.name,humans,bots,entities=self.entities.len(),summary=%summary,"world tick summary");
+                let godlands = self.players.values().filter(|p| p.controller == Controller::Autonomous && self.godland_tiles.contains(&(p.pos.x as i16, p.pos.y as i16))).count();
+                let mut left: Vec<Pos> = self.players.values().map(|p| p.pos).filter(|p| self.godland_tiles.contains(&(p.x as i16, p.y as i16))).collect();
+                let mut largest = 0;
+                while let Some(first) = left.pop() {
+                    let mut group = vec![first];
+                    let mut i = 0;
+                    while i < group.len() {
+                        let near;
+                        (near, left) = left.into_iter().partition(|q: &Pos| q.distance(group[i]) < 12.);
+                        group.extend(near);
+                        i += 1;
+                    }
+                    largest = largest.max(group.len());
+                }
+                tracing::info!(target:"lag",world_id,world=%self.name,humans,bots,godlands,largest,entities=self.entities.len(),summary=%summary,"world tick summary");
             }
         }
     }
