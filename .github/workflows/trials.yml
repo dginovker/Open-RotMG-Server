@@ -1,0 +1,10 @@
+name: Dungeon trials
+on: push
+permissions: {contents: read}
+jobs:
+  red:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup toolchain install 1.94.1 --profile minimal && rustup default 1.94.1
+      - run: cargo test --locked --bin openrotmg -- a_crowd_in_a_dungeon a_trade_or_a_vault
