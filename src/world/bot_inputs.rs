@@ -154,7 +154,9 @@ impl Directory {
                 current: p.character.revision
             }
         );
+        let spoken = (p.character.account, p.character.name.clone(), p.pos, text.clone());
         self.chat(id, text, now)?;
+        tracing::info!(player=id, account=spoken.0, name=spoken.1, world_id=world, x=spoken.2.x, y=spoken.2.y, text=spoken.3, "soak speech");
         self.worlds
             .get_mut(&world)
             .expect("chat world admitted")
