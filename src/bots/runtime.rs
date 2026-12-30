@@ -11,6 +11,13 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
 // On 2 vCPUs, equal-priority bot AI made Realm ticks start late; world threads must win the CPU.
+/// Soak builds only: mean of a random (exponential) wait between a bot's decision and its action.
+static SOAK_THINK_MS: std::sync::LazyLock<Option<f64>> = std::sync::LazyLock::new(|| {
+    let mean = std::env::var("SOAK_THINK_MS").ok()?;
+    let mean = mean.parse::<f64>().unwrap_or_else(|_| panic!("SOAK_THINK_MS is not a number: {mean}"));
+    tracing::info!(mean, "soak think delay on");
+    Some(mean)
+});
 pub(crate) fn thinking_runtime() -> Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_multi_thread()
         .thread_name("bot-ai")
@@ -1219,6 +1226,7 @@ pub(super) async fn launch(
                     #[cfg(test)]
                     let audit_due = (selected.is_some(), brain.next_decision);
                     let view=Arc::new(app.world.player_view(id).await?);
+                    let seen = std::time::Instant::now();
                     #[cfg(test)]
                     if audit_due.0 && view.tick>=audit_due.1 {
                         let audit_view=view.clone();
@@ -1539,9 +1547,23 @@ pub(super) async fn launch(
                                 || view.inputs.as_ref().is_some_and(|inputs| inputs.preferred_quest == Some(*quest)))
                     });
                     let unreachable_targets = brain.unreachable.clone();
+                    if let Some(mean) = *SOAK_THINK_MS {
+                        let asked = Duration::from_secs_f64(mean / 1000. * -(1. - rand::random::<f64>()).ln());
+                        let begun = std::time::Instant::now();
+                        tokio::time::sleep(asked).await;
+                        let mut timings = brain.performance.lock().expect("bot timings poisoned");
+                        timings.record("soak_think_asked", asked);
+                        timings.record("soak_think_slept", begun.elapsed());
+                    }
+                    let (soak_timings, seen_tick) = (brain.performance.clone(), view.tick);
                     match server::inventory(&app, id, move |w| {
                         let movement = movement.and_then(|goal| held_movement(&input_grid, w.players[&id].pos, goal, held_distance));
                         let plan = execute_inputs(w, input_session, movement, aim, item, profile.reaction)?;
+                        {
+                            let mut timings = soak_timings.lock().expect("bot timings poisoned");
+                            timings.record("soak_view_to_action", seen.elapsed());
+                            timings.count("soak_ticks_late", w.tick.checked_sub(seen_tick).expect("one world's ticks"));
+                        }
                         let inputs = w.players.get_mut(&id).expect("controller input owner").inputs.as_mut()
                             .expect("accepted controller inputs");
                         inputs.preferred_quest = preferred_quest;
