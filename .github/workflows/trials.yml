@@ -1,0 +1,28 @@
+name: Dungeon trials
+on: push
+permissions: {contents: read}
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup toolchain install 1.94.1 --profile minimal && rustup default 1.94.1
+      - run: cargo test --locked --no-run --bin openrotmg 2>&1 | tee log && cp "$(sed -n 's/.*(\(target[^)]*\)).*/\1/p' log | tail -1)" trials
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: trials, path: trials, retention-days: 14}
+  run:
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy: {fail-fast: false, max-parallel: 6, matrix: {v: ["X=0","DE_REALM=0.5","DE_REALM=0.7","DE_REALM=1"]}}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: trials}
+      - run: |
+          chmod +x trials
+          for s in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do env ${{matrix.v}} SEEDS=$s ./trials pack_lab --ignored --nocapture > lab-$s.log 2>&1 & while [ $(jobs -r | wc -l) -ge 4 ]; do sleep 1; done; done; wait
+          grep -ahc "LAB" *.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: {name: "log-${{strategy.job-index}}", path: "*.log"}
