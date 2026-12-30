@@ -1,11 +1,11 @@
 """sim-check.py FROM TO A=B...: what bots did per bot-hour between two minutes, in pairs of runs.
 A side is a directory with server.log or server.log.gz. One pair is one sample: ± is two standard errors over pairs. Prints no names, so its output may be public."""
-import collections as C,gzip,json,os,re,sys
+import collections as C,gzip,json,os,re,sys,subprocess
 from datetime import datetime as D
 COUNT={'autonomous recovery escape selected':'escapes','permanent death committed':'deaths','autonomous inventory outcome':'items moved','player teleported':'teleports','autonomous durable transfer completed':'world changes','autonomous adventure joined':'trips joined','autonomous activity changed':'activity changes','bot chat composer closed':'chat lines','autonomous decision':'decisions'}
 LATE=C.Counter()
 def read(d,a,b):
-    p=d+'/server.log'; f=open(p,errors='replace') if os.path.exists(p) else gzip.open(p+'.gz','rt',errors='replace')
+    p=d+'/server.log'; f=open(p,errors='replace') if os.path.exists(p) else subprocess.Popen(['zstdcat',p+'.zst'],stdout=-1,text=True,errors='replace').stdout if os.path.exists(p+'.zst') else gzip.open(p+'.gz','rt',errors='replace')
     first=None;who={};S=C.defaultdict(C.Counter);lv={}
     for l in f:
         if l[:1]!='{' or not l.endswith('\n'): continue
