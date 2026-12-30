@@ -1037,6 +1037,10 @@ fn calls_invitations_and_outings_reach_the_small_log_without_names_or_words() {
     society.leave(1);
     brain.group = None;
     brain.escort(&v);
+    // Bots out among themselves are nobody's outing.
+    bots_out(&mut brain, &v, &mut society, 1, RUE);
+    brain.group = None;
+    brain.escort(&v);
 
     let logged = std::fs::read_to_string(&log).unwrap();
     std::fs::remove_file(log).unwrap();
@@ -1922,4 +1926,115 @@ fn a_beginner_asks_beginners_and_not_whoever_farms_gods() {
         let plan = society.next(&brain, &v, &c, false).unwrap();
         assert_eq!(plan.is_some(), asks, "level {level}");
     }
+}
+
+#[test]
+fn a_hurt_partner_walks_behind_its_person_while_it_heals_but_not_up_to_an_enemy() {
+    for (gap, foe, walks) in [(30., None, true), (30., Some(9.), false), (6., None, false)] {
+        let (c, mut v, mut brain) = out_with_rue();
+        enter(&mut v, &mut brain, 1, "abyss-of-demons");
+        v.map.name = "Abyss of Demons".into();
+        v.position = Pos { x: 45.5, y: 10.5 };
+        stand(
+            &mut v,
+            Pos {
+                x: 45.5 + gap,
+                y: 10.5,
+            },
+        );
+        enemy(&mut v, 5, Pos { x: 120.5, y: 10.5 });
+        v.quest = Some(5);
+        if let Some(away) = foe {
+            enemy(
+                &mut v,
+                5,
+                Pos {
+                    x: 45.5 + away,
+                    y: 10.5,
+                },
+            );
+        }
+        v.character.hp = v.character.stats[0] * 2 / 5;
+        assert!(brain.escort(&v).is_none());
+        brain.goal = Goal::Recover;
+        let d = decide(&mut brain, &mut v, &c);
+        let told = format!("gap {gap}, foe {foe:?}: {:?}", d.movement);
+        assert_eq!(d.goal, Goal::Recover, "{told}");
+        assert_eq!(
+            d.movement.is_some_and(|p| p.x > v.position.x),
+            walks,
+            "{told}"
+        );
+    }
+}
+
+#[test]
+fn a_person_walking_round_a_boss_is_not_walking_off() {
+    let (c, mut v, mut brain) = out_with_rue();
+    v.session.world = 1;
+    v.map.name = "Abyss of Demons".into();
+    v.map.template = Some("abyss-of-demons".into());
+    enemy(&mut v, 5, Pos { x: 60.5, y: 10.5 });
+    v.quest = Some(5);
+    v.position = Pos { x: 52.5, y: 10.5 };
+    for step in 0..60 {
+        v.tick += 5;
+        v.time_ms += 250;
+        v.elapsed_ms += 250;
+        // Down past the boss at a walk, over and over.
+        let y = 10.5 + (step % 12 - 6) as f32;
+        stand(&mut v, Pos { x: 57.5, y });
+        assert!(brain.escort(&v).is_none());
+        let d = quest_tests::adventure(&mut brain, &v, &c);
+        assert_ne!(d.goal, Goal::Follow(2), "step {step}, Rue at {y}");
+        brain.goal = d.goal;
+    }
+}
+
+/// Seen in the real client: a person stuck between trees, and the bot swung between them and the way on for 45 seconds.
+#[test]
+fn a_bot_waits_beside_a_person_stuck_behind_something_instead_of_swinging_to_and_fro() {
+    let (c, mut v, mut brain) = out_with_rue();
+    v.session.world = 1;
+    v.map.name = "Abyss of Demons".into();
+    v.map.template = Some("abyss-of-demons".into());
+    v.map.allow_teleport = false;
+    let rue = Pos { x: 60.5, y: 20.5 };
+    stand(&mut v, rue);
+    let tree = c
+        .objects
+        .values()
+        .find(|o| o.full_occupy && !o.enemy)
+        .unwrap();
+    for (dx, dy) in (-2..=2).flat_map(|dx| (-2..=2).map(move |dy| (dx, dy))) {
+        if dx * dx == 4 || dy * dy == 4 {
+            portal(&mut v, 100 + dx * 10 + dy, tree.kind, rue.x + dx as f32);
+            let o = v.objects.last_mut().unwrap();
+            (o.position.y, o.blocks, o.usable) = (rue.y + dy as f32, true, false);
+        }
+    }
+    enemy(&mut v, 5, Pos { x: 120.5, y: 20.5 });
+    v.quest = Some(5);
+    v.position = Pos { x: 64.5, y: 20.5 };
+    let (mut walked, mut furthest) = (0., 0_f32);
+    for _ in 0..240 {
+        v.tick += 5;
+        v.time_ms += 250;
+        v.elapsed_ms += 250;
+        assert!(brain.escort(&v).is_none());
+        let d = quest_tests::adventure(&mut brain, &v, &c);
+        brain.goal = d.goal;
+        if let Some(to) = d.movement {
+            let part = (1.4 / v.position.distance(to)).min(1.);
+            let from = v.position;
+            v.position.x += (to.x - from.x) * part;
+            v.position.y += (to.y - from.y) * part;
+            walked += from.distance(v.position);
+        }
+        furthest = furthest.max(v.position.distance(rue));
+    }
+    assert!(
+        walked <= 25. && furthest <= 13.,
+        "walked {walked}, up to {furthest} away"
+    );
 }

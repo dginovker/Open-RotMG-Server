@@ -10,6 +10,8 @@ const BESIDE: f32 = 5.;
 pub(super) const LEASH: f32 = 12.;
 /// Whoever is this far ahead waits for the others to come up.
 const AHEAD: f32 = 9.;
+/// Hardly any dungeon monster shoots further.
+const REACH: f32 = 10.;
 const LANDING_MS: u64 = 20_000;
 const HANDOUT_MS: u64 = 30_000;
 pub(super) const HEALTH: i32 = 0xa22;
@@ -316,13 +318,26 @@ impl Brain {
         let distance = at.distance(v.position);
         let hurt = (v.objects.iter()).any(|o| o.id == id && o.hp > 0 && o.hp * 2 < o.max_hp);
         // Live, Dec 29 2026: a bot hunted twelve tiles away from its person and walked back every two seconds.
-        let walking = self.crowd.walking(id);
+        // From a little way off even someone who fights as they go is seen to take another way.
+        let walking = if person && distance > BESIDE {
+            self.crowd.drifting(id)
+        } else {
+            self.crowd.walking(id)
+        };
         // Not where the leader walks away from.
         let ahead = |p: Pos| {
             walking.is_none_or(|u| u.x * (p.x - at.x) + u.y * (p.y - at.y) >= -u.x.hypot(u.y))
         };
-        let following = self.goal == Goal::Follow(id) && distance > crowds::FOLLOW_REACH;
-        let trailing = !ahead(v.position) || following || distance > LEASH;
+        // Walking round a boss is not walking off.
+        let fighting = Self::at_boss(v, at);
+        let beside = if fighting {
+            AHEAD
+        } else {
+            crowds::FOLLOW_REACH
+        };
+        let following = self.goal == Goal::Follow(id) && distance > beside;
+        let trailing =
+            !ahead(v.position) && (!fighting || distance > AHEAD) || following || distance > LEASH;
         let close = if self.escort.waiting { BESIDE } else { AHEAD };
         let waiting = !trailing && distance > close;
         self.escort.waiting = waiting;
@@ -374,7 +389,7 @@ impl Brain {
         choices.retain(|(_, goal, to)| {
             !matches!(goal, Goal::Hunt(_) | Goal::Venture | Goal::Survey(..))
                 || to.distance(at) <= LEASH
-                || !trailing && !waiting && ahead(*to)
+                || !trailing && !waiting && (fighting || ahead(*to))
         });
         // A door is held for them once it is reached, and what they fight is a reason to go back.
         let busy = choices.iter().any(|(_, goal, to)| match goal {
@@ -382,15 +397,45 @@ impl Brain {
             Goal::Fight(_) => to.distance(at) < 8.,
             _ => false,
         });
-        if waiting && !at_hand && !busy {
+        if waiting && !fighting && !at_hand && !busy {
             choices.push((96., Goal::Gather(v.session.player), v.position));
         }
-        // In a dungeon whatever is at hand comes before catching up.
-        let occupied = dungeon && (s.health < 0.75 || at_hand);
+        // In a dungeon whatever is at hand comes before catching up. Someone who takes another way is not left alone over
+        // an enemy that is no threat, or a scratch.
+        let occupied = dungeon
+            && if person && (distance > LEASH || distance > BESIDE && !ahead(v.position)) {
+                !peaceful(&s.enemies, v.position)
+            } else {
+                s.health < 0.75 || at_hand
+            };
         if trailing && !occupied && safe {
             // The way to a dungeon's boss scores 105 once a player is on it.
             choices.push((if dungeon { 106. } else { 96. }, Goal::Follow(id), at));
         }
+    }
+    fn at_boss(v: &PlayerView, at: Pos) -> bool {
+        (v.objects.iter().find(|o| v.quest == Some(o.id)))
+            .is_some_and(|boss| boss.position.distance(at) < combat::OUT_OF_REACH)
+    }
+    /// The person has walked on, and not just to the boss, where nobody hurt is any help.
+    pub(super) fn left_behind(&self, v: &PlayerView) -> bool {
+        (self.guest().and(self.leader_seen(v))).is_some_and(|m| {
+            m.position.distance(v.position) > AHEAD && !Self::at_boss(v, m.position)
+        })
+    }
+    /// A step after the person for a player that has backed off to heal. In trials it stood still for that while they walked
+    /// sixty tiles on; health comes back on the way too. It goes no nearer to anything that could hit it.
+    pub(super) fn limp_along(&self, v: &PlayerView, s: &Scene) -> Option<Pos> {
+        if !Self::raiding(v) || !self.left_behind(v) {
+            return None;
+        }
+        let at = self.leader_seen(v)?.position;
+        let step = s.grid.next(v.position, at)?;
+        let clear = |e: &&crate::world::view::VisibleObject| {
+            let gap = e.position.distance(step);
+            gap > REACH || gap >= e.position.distance(v.position)
+        };
+        s.enemies.iter().all(clear).then_some(step)
     }
     // Opening chat on the same turn as the drop suppresses the inventory input.
     pub(super) fn dropped_health(&mut self, v: &PlayerView) {

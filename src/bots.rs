@@ -1666,6 +1666,12 @@ impl Brain {
                 },
             )
             .min(max * 0.95);
+        // Resting until almost whole again costs the company of someone who walks on.
+        let healthy = if dungeon && self.left_behind(v) {
+            healthy.min(wounded + hits(1.))
+        } else {
+            healthy
+        };
         if hp < wounded {
             self.recover_until = v.tick + 60;
         }
@@ -2544,6 +2550,11 @@ impl Brain {
             }
             if let Some(vent) = s.air.as_ref().filter(|_| emergency) {
                 decision.movement = self.vent_step(v, content, s, vent);
+            } else if retreat
+                && !threatened
+                && let Some(step) = self.limp_along(v, s)
+            {
+                decision.movement = Some(step);
             } else if retreat && (resting || threatened) || remedy.is_some() && pressured {
                 decision.movement = walk.step;
             }

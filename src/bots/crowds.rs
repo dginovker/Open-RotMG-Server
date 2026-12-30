@@ -37,6 +37,10 @@ impl Crowd {
             .map(|m| m.2)
             .filter(|u| (2.5..=12.).contains(&u.x.hypot(u.y)))
     }
+    /// The way someone moves who may be fighting as they go.
+    pub fn drifting(&self, id: i32) -> Option<Pos> {
+        (self.motion.get(&id).map(|m| m.2)).filter(|u| (1.0..=12.).contains(&u.x.hypot(u.y)))
+    }
     /// Other players this player can locate: the whole minimap for those who read it, otherwise the screen.
     fn markers<'a>(&self, v: &'a PlayerView) -> impl Iterator<Item = &'a PlayerMarker> {
         let minimap = self.knows_minimap;
