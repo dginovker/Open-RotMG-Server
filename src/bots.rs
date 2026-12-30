@@ -318,7 +318,7 @@ struct Brain {
     /// The kept cover wall, its last seen HP and when the attempt expires unless that HP drops.
     breaking: Option<(i32, i32, u64)>,
     loot_crossing: Option<i32>,
-    /// From how near this player set out for each bag it had walked away from, how often since, and when last.
+    /// From how near this player set out for each bag, how often again since without getting nearer, and when last.
     loot_starts: BTreeMap<i32, (f32, u32, u64)>,
     /// The rest of the dungeon route being walked.
     trip: Vec<TilePoint>,
@@ -1112,7 +1112,8 @@ impl Brain {
         }
     }
     /// Live: one bot set out for the same bag thousands of times in 50 minutes, each time with a new deadline; a chest whose
-    /// guard comes into view only on the way does that. The third time it is no nearer than before, it lets the bag be.
+    /// guard comes into view only on the way does that. The fifth time it is no nearer than before, it lets the bag be;
+    /// at the third, one in a hundred bags that bots do collect between fights would be left (simulated, Dec 30 2026).
     fn gives_up_on(&mut self, v: &PlayerView, bag: i32, at: Pos) -> bool {
         let distance = at.distance(v.position);
         (self.loot_starts).retain(|_, (.., last)| v.time_ms.saturating_sub(*last) < 300_000);
@@ -1123,7 +1124,7 @@ impl Brain {
             return false;
         }
         *repeats += 1;
-        if *repeats < 3 {
+        if *repeats < 5 {
             return false;
         }
         self.loot_starts.remove(&bag);
@@ -3501,8 +3502,18 @@ impl Brain {
                 }
                 continue;
             }
+            // Backing off to survive says nothing about the way to the bag.
             if let Goal::Loot(bag) = goal
-                && matches!(self.goal, Goal::Explore(..) | Goal::Venture)
+                && !matches!(
+                    self.goal,
+                    Goal::Loot(_)
+                        | Goal::Recover
+                        | Goal::Remedy(_)
+                        | Goal::Dodge
+                        | Goal::Breathe(..)
+                        | Goal::Wait
+                )
+                && detour(&goal, destination)
                 && self.gives_up_on(v, bag, destination)
             {
                 continue;
