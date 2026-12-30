@@ -1,0 +1,142 @@
+[
+  {
+    "direction": "client_to_server",
+    "frames": [
+      {
+        "name": "hello_layout_only",
+        "plain": "000000331100073132332e352e31fffffffe000441413d3d00000000000000000000000000000000000000000005726f746d67",
+        "wire": "0000003311c210e4bf542b2bc63172d05d2deb08e02d41b037613665e1d6e1a73a0185aec55fd9c02e365c7c62ddbd0d2e5fb0"
+      },
+      {
+        "name": "create_wizard",
+        "plain": "0000000724030e",
+        "wire": "000000072460a9"
+      },
+      {
+        "name": "update_ack",
+        "plain": "000000050b",
+        "wire": "000000050b"
+      },
+      {
+        "name": "pong",
+        "plain": "0000000d1000000001000003e8",
+        "wire": "0000000d105c0b11e65b0e4320"
+      }
+    ]
+  },
+  {
+    "direction": "server_to_client",
+    "frames": [
+      {
+        "name": "mapinfo_no_overrides",
+        "plain": "000000253c00000019000000c900085475746f7269616c0000000100000000000100000000",
+        "wire": "000000253cb281e18f019b5faac4c4c5e73a6261b8c98f908f3a440092e4dfa6d4c153176a"
+      },
+      {
+        "name": "create_success",
+        "plain": "0000000d1f0000000100000001",
+        "wire": "0000000d1f25e19207b28742a4"
+      },
+      {
+        "name": "update_self_wizard",
+        "plain": "000000c71a0001000800c4ca0001030e000000014108000043448000002100000000640100000064020000006403000000640400000064050000003206000000000700000001140000000c1500000000160000000a1a0000000c1b0000000c1c0000000f1d000000001e000000001f0006506c61796572200000000021000000003e00003f000000000800000a970900000a2e0affffffff0bffffffff0c00000a220dffffffff0effffffff0fffffffff10ffffffff11ffffffff12ffffffff13ffffffff0000",
+        "wire": "000000c71a57e3f216b3492618ce78fe2b63a39273e1aa9d34287c7277e9fac07a39d8cfe282c14b1cf07f9b9ad6bf806a100bb33700be9a9885e4a258e138c44e1d4aadceebfdba51ea350d58f0efe74c0b6466d25f4e783d17366513fe5798b32cad9db375be082473f3a8d2575ece90b4aecc853c6be829b7f66eeae3d2c4ed1c9d38b4e446d6585137bd1d459e9fbe764b9eaf785700872538d4e3fb6ab39c8816662fe17dace0703ac76884f4648796d19df6686d818a97c2c01693c09d9f640ce4b0fd4d"
+      },
+      {
+        "name": "new_tick",
+        "plain": "0000001d3e000000010000006400010000000141080000434480000000",
+        "wire": "0000001d3ef79ec1d596cedb9f62ab73fd96b2f27549a25e82cc084297"
+      },
+      {
+        "name": "ping",
+        "plain": "000000090600000001",
+        "wire": "000000090619014679"
+      }
+    ]
+  },
+  {
+    "direction": "client_to_server",
+    "frames": [
+      {
+        "name": "REQUESTTRADE",
+        "plain": "0000000d150006477565737432",
+        "wire": "0000000d15c21192f802766ada"
+      },
+      {
+        "name": "CHANGETRADE",
+        "plain": "0000001325000c000000000100000000000000",
+        "wire": "000000132500812fa2d3eb0da16c7c8d376136"
+      },
+      {
+        "name": "ACCEPTTRADE",
+        "plain": "0000002139000c000000000100000000000000000c000000000100000000000000",
+        "wire": "000000213965edd6e1a73a0085aec55fd9c02e36507c62d8cf635a32d763a75c0b"
+      },
+      {
+        "name": "CANCELTRADE",
+        "plain": "0000000501",
+        "wire": "0000000501"
+      },
+      {
+        "name": "INVDROP",
+        "plain": "0000000c23000186a0040a22",
+        "wire": "0000000c2311e6ddae44c242"
+      }
+    ]
+  },
+  {
+    "direction": "server_to_client",
+    "frames": [
+      {
+        "name": "TRADEREQUESTED",
+        "plain": "0000000d3d0006477565737431",
+        "wire": "0000000d3db287a6e364e82b52"
+      },
+      {
+        "name": "TRADESTART",
+        "plain": "0000010143000c00000a9700000011000000000a2e0000000b0000ffffffff0000000e0000ffffffff00000009000000000a22000000000100ffffffff000000000000ffffffff000000000000ffffffff000000000000ffffffff000000000000ffffffff000000000000ffffffff000000000000ffffffff0000000000000006477565737432000c00000a9700000011000000000a2e0000000b0000ffffffff0000000e0000ffffffff00000009000000000a22000000000100ffffffff000000000000ffffffff000000000000ffffffff000000000000ffffffff000000000000ffffffff000000000000ffffffff000000000000ffffffff000000000000",
+        "wire": "0000010143c4c09192449a13d1a8f2908f3a450abce4dfa6dec153e895da1e9206b28942a5a81d0de1b38dec11cf7bf02b69819332e9aa9c7793038d88c8fac07a39bc311d7d3e2f1ef07f9bfe2a407f95740fb33700da60677a1b905ee138c44ee5b55231eae9ba51ea39e7a70f10e75a0b6466d8bab187c21b2d6513fe5b84b56bd8f7dd018c08286df3a2455741ce87e4c2adfc5337c829b7fd6ecb1c2d3b12229d3885e44629a7a6c8bd17d29e9fbe7c659e7287a8ff8cdbc7d4e30895b396aa1b99d0e17d5de08fc538677b0b648779d16209977c7e7597c22d166c3f628c9bf3e4b002b2f79ec1d496ce24049d5573fd96b3b37db65de2394c0842971901"
+      },
+      {
+        "name": "TRADECHANGED",
+        "plain": "0000001317000c000000000100000000000000",
+        "wire": "00000013174674ec3cf8ce4b68a7d344c45d89"
+      },
+      {
+        "name": "TRADEACCEPTED",
+        "plain": "0000002112000c000000000100000000000000000c000000000100000000000000",
+        "wire": "0000002112e4d6dd2dc367f4100f4de76ae7dd7a7c17586d31ac7a46b96bff63be"
+      },
+      {
+        "name": "TRADEDONE",
+        "plain": "0000001c0c0000000000115472616465207375636365737366756c2e",
+        "wire": "0000001c0c1827d5e31a99cbeba562c3d7f096401561e7f0437c1e1b"
+      }
+    ]
+  },
+  {
+    "direction": "client_to_server",
+    "frames": [
+      {
+        "name": "PLAYERTEXT",
+        "plain": "0000001345000c436176653f20636166c3a921",
+        "wire": "0000001345c21b96ec116021c863ec49617aca"
+      }
+    ]
+  },
+  {
+    "direction": "server_to_client",
+    "frames": [
+      {
+        "name": "TEXT",
+        "plain": "00000028190006477565737431000003e900000000050000000c436176653f20636166c3a9210000",
+        "wire": "0000002819b287a6e364e82b52c4cc927b4e0d13d1ade3908f360661e481e086b6a035d4c304e192"
+      },
+      {
+        "name": "TEXT_private_error",
+        "plain": "000000221900072a4572726f722affffffff000000000000000005576169742e0000",
+        "wire": "000000221906b5ad07d7258d80344c7213e7cf7bf02b63a39332ecfdfc1e18d27277"
+      }
+    ]
+  }
+]

@@ -1,0 +1,31 @@
+name: Bot client case
+run-name: Client case ${{ github.ref_name }}
+on: {push: {branches: ['client/**']}}
+permissions: {contents: read, actions: read}
+jobs:
+  case:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: {SIM_KEY: "${{ secrets.SIM_KEY }}", GH_TOKEN: "${{ github.token }}"}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with: {persist-credentials: false}
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends xvfb xauth openbox dbus-x11 libgl1-mesa-dri libegl-mesa0 libgles2 zstd ffmpeg >/dev/null && sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 && sudo loginctl enable-linger "$USER"
+      - name: Prepare
+        run: |
+          set -euo pipefail; umask 077; R=$HOME/bot-conversations/client; mkdir -p $R/{bin,state,wt,log,tab-state}
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:SIM_KEY -in bundle.enc | tar --zstd -x -C $R
+          sed -i "s#/home/pispike#$HOME#; s#\"uid\": 1000#\"uid\": $(id -u)#; s#/usr/lib/chromium/chromium#$(realpath "$(which chromium)")#" $R/chromium $R/browser-tools/tab-idle.config.json $R/browser-tools/tab-idle/*.json
+          git clone -q --bare . $R/server.git
+          source $R/binary; gh run download $RUN -R $GITHUB_REPOSITORY -n openrotmg -D build; mv build/openrotmg $R/bin/$BINARY; chmod +x $R/bin/$BINARY; rm -r build
+      - name: Play
+        run: |
+          set -uo pipefail; umask 077; R=$HOME/bot-conversations/client; unset SIM_KEY GH_TOKEN; export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+          eval "set -- $(cat $R/args)"; $R/run.sh "$1" "$2" $GITHUB_SHA "${@:3}" > $R/log/run.log 2>&1; c=$?
+          grep '^{"clients"' $R/log/run.log; echo "exit $c"; exit $c
+      - name: Encrypt results
+        if: always()
+        run: cd $HOME/bot-conversations/client && tar --zstd -c --exclude='profile-*' --exclude=native/state log state | openssl enc -aes-256-cbc -pbkdf2 -pass env:SIM_KEY -out $GITHUB_WORKSPACE/results.enc
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: {name: client, path: results.enc, retention-days: 4, if-no-files-found: error}
