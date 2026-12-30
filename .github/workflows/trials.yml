@@ -1,0 +1,17 @@
+name: Dungeon trials
+on: push
+permissions: {contents: read}
+jobs:
+  company:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - run: rustup toolchain install 1.94.1 --profile minimal && rustup default 1.94.1
+      - run: cargo test --locked --no-run --bin openrotmg 2>&1 | tee log && cp "$(sed -n 's/.*(\(target[^)]*\)).*/\1/p' log | tail -1)" trials
+      - run: |
+          PERSONA=BoxxyCC THREADS=4 DETAIL=1 SEEDS=$(seq -s, 33 64) CLASS=782,798 ./trials company::company --ignored --nocapture > company.log 2>&1; tail -3 company.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: {name: log-company, path: "*.log"}
