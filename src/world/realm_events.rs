@@ -217,6 +217,10 @@ impl World {
         Ok(EventAdmission::Spawned(id))
     }
     #[cfg(test)]
+    pub(crate) fn leave_lab(&mut self, id: i32) {
+        self.players.remove(&id);
+    }
+    #[cfg(test)]
     pub(crate) fn summon_event(&mut self, kind: u16) -> Result<Pos> {
         (self.event_waiting, self.event_choice) = (Some(1), Some(kind));
         match self.earn_realm_event(1)? {

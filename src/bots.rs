@@ -48,6 +48,8 @@ mod quests;
 mod rally;
 mod refusals;
 #[cfg(test)]
+mod boss_lab;
+#[cfg(test)]
 mod trial_tests;
 
 mod realms;

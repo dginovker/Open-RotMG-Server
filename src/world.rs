@@ -372,7 +372,7 @@ pub struct Player {
     predicted_deaths: BTreeMap<i32, (u8, Option<u64>)>,
     ground_hits: BTreeMap<usize, i32>,
     // Kithio hides a player from enemies for 3000 ms after entry or teleport.
-    newbie_until: u64,
+    pub(crate) newbie_until: u64,
     recent_damage: VecDeque<(u64, i64)>,
     death_feed_damage: Option<i64>,
     volley_margin_ms: Arc<AtomicU64>,
