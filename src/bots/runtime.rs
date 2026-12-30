@@ -456,6 +456,9 @@ async fn public_call(
     Ok(())
 }
 
+/// When each Realm's next call is due, who is calling now (player, door, until), and how many called.
+type Soak = (BTreeMap<i32, u64>, Vec<(i32, i32, u64)>, usize);
+static SOAK: std::sync::Mutex<Soak> = std::sync::Mutex::new((BTreeMap::new(), Vec::new(), 0));
 type ReadyReply = (dialogue::Request, dialogue::Reply, String);
 
 /// A dodge stops what can wait; whether it stops a reply too is up to `Brain::holds`.
@@ -1301,6 +1304,7 @@ pub(super) async fn launch(
                 )
         });
         let mut retired = false;
+        let mut sampled = u64::MAX;
         let mut read_at = std::time::Instant::now();
         let mut result: Result<()> = async {
                 loop {
@@ -1400,6 +1404,12 @@ pub(super) async fn launch(
                         continue;
                     }
                     if !view.lifecycle.alive {
+                        { let me=&view; let within=|d:f32| me.player_markers.iter().filter(|m| m.id!=id && m.position.distance(me.position)<d).count();
+                        let foes=me.objects.iter().filter(|o| o.hp>0 && app.content.objects[&o.kind].enemy && o.position.distance(me.position)<8.).count();
+                        tracing::info!(account, name=name.as_str(), level=me.character.level, class=me.character.class, hp=me.character.hp, max_hp=me.character.stats[0], defense=me.character.stats[3],
+                            potions=me.character.items.iter().skip(4).filter(|k| **k==0xa22).count(), free=me.character.items.iter().skip(4).filter(|k| **k<0).count(), weapon=me.character.items[0],
+                            near=within(12.), around=within(30.), foes, x=me.position.x, y=me.position.y, map=me.map.template.as_deref().unwrap_or(""), world=me.session.world, godlands=bands::in_godlands(me, me.position), minimap=profile.knows_minimap,
+                            activity=%brain.activity, goal=?brain.goal, trip=brain.group.is_some(), call=%brain.calls.last.as_ref().map(|c| c.to_string()).unwrap_or_default(), now=me.elapsed_ms, "soak death"); }
                         app.society.lock().expect("adventure registry poisoned").leave(account);
                         leave_talks(&app, &mut brain, &mut heard, &mut pending, &mut ready_reply, "character died").await;
                         brain.mind.end("character died; old goal and steps invalidated");
@@ -1449,7 +1459,43 @@ pub(super) async fn launch(
                         let society = app.society.lock().expect("adventure registry poisoned");
                         view.player_markers.iter().filter(|m| !society.inhabitant(m.account)).map(|m| m.id).chain(brain.holiday.humans.iter().copied()).collect()
                     };
+                    if view.map.template.as_deref() == Some("realm") && view.elapsed_ms > 180_000 {
+                        const DOORS: [(u16, &str); 4] = [(0x70c, "sprite"), (0x718, "snake"), (0x71b, "abyss"), (0x71a, "udl")];
+                        let now = view.elapsed_ms;
+                        let own = &view.character;
+                        let fit = own.level == 20 && own.hp * 4 >= own.stats[0] * 3 && bands::in_godlands(&view, view.position) && brain.guest().is_none();
+                        let turn = {
+                            let mut soak = SOAK.lock().expect("soak callers");
+                            soak.1.retain(|c| c.2 > now);
+                            let next = *soak.0.get(&view.session.world).unwrap_or(&0);
+                            if fit && now >= next && soak.1.iter().all(|c| c.0 != id) {
+                                soak.0.insert(view.session.world, now + 45_000);
+                                soak.2 += 1;
+                                Some(DOORS[soak.2 % 4])
+                            } else { None }
+                        };
+                        if let Some((kind, text)) = turn {
+                            let received = app.world.clock.now();
+                            let opened = app.world.directory(move |d| { let door = d.soak_door(id, kind)?; d.chat(id, text.into(), received)?; Ok(door) }).await;
+                            match opened {
+                                Ok(door) => {
+                                    SOAK.lock().expect("soak callers").1.push((id, door, now + 30_000));
+                                    brain.next_teleport = brain.next_teleport.max(view.time_ms + 30_000);
+                                    tracing::info!(player = id, account, world = view.session.world, door, kind, x = view.position.x, y = view.position.y, "soak call");
+                                }
+                                Err(error) => tracing::info!(player = id, %error, "soak call failed"),
+                            }
+                        }
+                        brain.mind.market.people.extend(SOAK.lock().expect("soak callers").1.iter().map(|c| c.0).filter(|c| *c != id));
+                    }
                     brain.keep_company(&view);
+                    if view.elapsed_ms/60_000 != sampled { sampled=view.elapsed_ms/60_000; { let me=&view; let within=|d:f32| me.player_markers.iter().filter(|m| m.id!=id && m.position.distance(me.position)<d).count();
+                        let foes=me.objects.iter().filter(|o| o.hp>0 && app.content.objects[&o.kind].enemy && o.position.distance(me.position)<8.).count();
+                        tracing::info!(account, name=name.as_str(), level=me.character.level, class=me.character.class, hp=me.character.hp, max_hp=me.character.stats[0], defense=me.character.stats[3],
+                            potions=me.character.items.iter().skip(4).filter(|k| **k==0xa22).count(), free=me.character.items.iter().skip(4).filter(|k| **k<0).count(), weapon=me.character.items[0],
+                            near=within(12.), around=within(30.), foes, x=me.position.x, y=me.position.y, map=me.map.template.as_deref().unwrap_or(""), world=me.session.world, godlands=bands::in_godlands(me, me.position), minimap=profile.knows_minimap,
+                            activity=%brain.activity, goal=?brain.goal, trip=brain.group.is_some(), call=%brain.calls.last.as_ref().map(|c| c.to_string()).unwrap_or_default(), now=me.elapsed_ms, "soak sample"); }
+                    }
                     brain.meet_guest(&view);
                     brain.holiday.observe(&view, &app.content, persona::seed(brain.profile.identity));
                     while let Some((packet, received_view)) = deferred_market.take().or_else(||output.try_recv().ok().map(|p|(p,view.clone()))) {
@@ -1699,7 +1745,8 @@ pub(super) async fn launch(
                             continue;
                         }
                     }
-                    if let Some(journey) = decision.journey {
+                    let shut = SOAK.lock().expect("soak callers").1.iter().find(|c| c.0 == id).map(|c| c.1);
+                    if let Some(journey) = decision.journey.filter(|j| !matches!(j, Journey::Portal(p) if shut == Some(*p))) {
                         match journey {
                             Journey::Regroup(target) => {
                                 let received = app.world.clock.now();
