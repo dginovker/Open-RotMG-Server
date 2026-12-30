@@ -18,6 +18,9 @@ const RANGE: f32 = 12.;
 const MOURNING_MS: u64 = 120_000;
 /// What happened out there is no news after this long.
 const NEWS_MS: u64 = 15 * 60_000;
+/// Nobody asks for the same thing again sooner, and nobody answers a wish later.
+const WISH_AGAIN_MS: u64 = 10 * 60_000;
+const WISH_MS: u64 = 60_000;
 /// Nobody starts answering from the edge of range; one step away would lose the exchange.
 const ANSWER_RANGE: f32 = 8.;
 /// Nexus chat carries 15 tiles, so nobody hears two speakers this far apart.
@@ -104,6 +107,8 @@ enum Trigger {
     Drank,
     /// What happened to it since it last stood in the Nexus.
     News,
+    /// It stands in the Nexus wanting an item it cannot pay for.
+    Wish,
     /// `dungeon`: an open portal in sight.
     Portal,
     /// `item`, `tier`: worn by the `other` bot and well above the opener's own.
@@ -121,12 +126,12 @@ impl Trigger {
             Self::Drank => &[Drank, DrankLeft],
             Self::Portal => &[Dungeon],
             Self::Quiet => &[Minutes],
-            Self::LevelUp | Self::FullPack | Self::Death | Self::News => &[],
+            Self::LevelUp | Self::FullPack | Self::Death | Self::News | Self::Wish => &[],
         }
     }
     /// Whether the speakers find their own words.
     fn own_words(self) -> bool {
-        matches!(self, Self::Death | Self::News)
+        matches!(self, Self::Death | Self::News | Self::Wish)
     }
     fn idle(self) -> bool {
         matches!(self, Self::GearSeen | Self::Quiet)
@@ -399,7 +404,12 @@ struct Fact {
 #[derive(Clone, Debug)]
 pub(super) enum Topic {
     Death(Death),
-    News { teller: i32, told: String },
+    News {
+        teller: i32,
+        told: String,
+    },
+    /// The item, by its full name.
+    Wish(String),
 }
 /// Someone's death as one player knows it: from the notice everybody reads, and from what it saw itself.
 #[derive(Clone, Debug)]
@@ -616,6 +626,8 @@ struct Watch {
     small_talk: u64,
     /// When it last noticed whom it knows in the Nexus.
     met: BTreeMap<i32, u64>,
+    /// When it may next say what it wants.
+    wishes: u64,
 }
 impl Watch {
     fn new(v: &PlayerView, c: &Content) -> Self {
@@ -654,6 +666,7 @@ impl Watch {
             recent: Vec::new(),
             small_talk: v.elapsed_ms + 60_000 + v.session.account as u64 % 60 * 1000,
             met: BTreeMap::new(),
+            wishes: 0,
         }
     }
     fn full(items: &[i32]) -> bool {
@@ -667,6 +680,7 @@ impl Watch {
         let world = self.session.0 == now.session.0;
         now.met = std::mem::take(&mut self.met);
         now.met.retain(|_, at| now.at < *at + HOUR_MS);
+        now.wishes = self.wishes;
         if world {
             now.since = self.since;
             now.small_talk = self.small_talk;
@@ -859,6 +873,14 @@ impl Watch {
             // Nobody tells it at the door.
             let settled = now.since + 5000 + v.session.account as u64 % 20 * 1000;
             facts.extend((now.news.take_if(|_| now.at >= settled)).map(|(_, fact)| fact));
+            if now.at >= settled.max(now.wishes)
+                && let Some(item) = &me.wish
+            {
+                now.wishes = now.at + 60_000;
+                let mut wish = Fact::new(Trigger::Wish, Proof::Standing, []);
+                (wish.stir, wish.told) = (0.9, item.clone());
+                facts.push(wish);
+            }
         }
         now.recent = std::mem::take(&mut self.recent);
         now.recent
@@ -956,6 +978,8 @@ pub(super) struct Stage {
     /// When the last death in each world was talked about.
     mourned: BTreeMap<i32, u64>,
     counts: BTreeMap<&'static str, u64>,
+    /// What someone just said it wants, and when.
+    wishes: BTreeMap<i32, (String, u64)>,
 }
 impl Default for Stage {
     fn default() -> Self {
@@ -967,6 +991,7 @@ impl Default for Stage {
             said: VecDeque::new(),
             mourned: BTreeMap::new(),
             counts: BTreeMap::new(),
+            wishes: BTreeMap::new(),
         }
     }
 }
@@ -1108,7 +1133,7 @@ impl Stage {
         let death = (recent.iter().rev())
             .find(|(_, f)| f.on == Trigger::Death)
             .cloned();
-        let news = recent.iter().find(|(_, f)| f.on == Trigger::News);
+        let news = (recent.iter()).find(|(_, f)| matches!(f.on, Trigger::News | Trigger::Wish));
         let willing = news.map_or(me.talkativeness, |(_, f)| {
             f.stir * (0.5 + 0.5 * me.talkativeness)
         });
@@ -1207,7 +1232,18 @@ impl Stage {
             let (teller, told) = (p.cast[&Role::Opener], p.fact.told.clone());
             return Some(Topic::News { teller, told });
         }
+        if p.scene.on == Trigger::Wish {
+            return Some(Topic::Wish(p.fact.told.clone()));
+        }
         self.watches[&account].death.clone().map(Topic::Death)
+    }
+    /// What this player just asked for, which others read when it stood near them.
+    pub(super) fn wish(&self, account: i32, now: u64) -> Option<&String> {
+        let (item, at) = self.wishes.get(&account)?;
+        (now < at + WISH_MS).then_some(item)
+    }
+    pub(super) fn wished(&mut self, account: i32, item: String, now: u64) {
+        self.wishes.insert(account, (item, now));
     }
     fn speaking(&self, account: i32) -> Option<usize> {
         self.playing
@@ -1336,6 +1372,10 @@ impl Stage {
         if p.scene.on == Trigger::Death {
             self.mourned.insert(p.session.0, now);
         }
+        if p.scene.on == Trigger::Wish {
+            self.watches.get_mut(&account).expect("just checked").wishes = now + WISH_AGAIN_MS;
+            self.wishes.insert(account, (p.fact.told.clone(), now));
+        }
         p.last = (account, v.position);
         p.lines.push((account, text.into()));
         p.line = None;
@@ -1391,9 +1431,28 @@ struct Speaker<'a> {
     company: &'a dyn Fn(&str) -> bool,
     /// What it remembers of an account.
     memory: &'a dyn Fn(i32) -> Option<String>,
+    /// The item it wants and cannot pay for, while it is free to go and earn it.
+    wish: Option<String>,
 }
 
 impl Brain {
+    pub(super) fn person_near(&self, v: &PlayerView) -> bool {
+        (v.objects.iter())
+            .any(|o| self.holiday.humans.contains(&o.id) && o.position.distance(v.position) < 15.)
+    }
+    /// The item this player saves for, when gods would pay for it and nothing else keeps it.
+    fn wish(&self, v: &PlayerView, c: &Content) -> Result<Option<String>> {
+        let Some(item) = self.mind.item_target() else {
+            return Ok(None);
+        };
+        let free = v.map.template.as_deref() == Some("nexus")
+            && self.outing().is_none()
+            && adventures::Purpose::Godlands.unready(v, c).is_none();
+        Ok(
+            (free && self.mind.market.saving(v, c, self.mind.future_class)?)
+                .then(|| c.objects[&(item as u16)].name.clone()),
+        )
+    }
     fn bond_with(&self, name: &str) -> usize {
         let group = self.group.iter().flat_map(|g| &g.members);
         if group.into_iter().any(|m| m.name == name) {
@@ -1418,13 +1477,13 @@ impl Brain {
         // Words begun for an exchange that ended meanwhile are about something else.
         let subject = match topic {
             Topic::Death(death) => &death.victim,
-            Topic::News { told, .. } => told,
+            Topic::News { told, .. } | Topic::Wish(told) => told,
         };
         self.mourning.take_if(|p| &p.request.name != subject);
         let Some(pending) = &self.mourning else {
             let service = (app.dialogue.clone()).filter(|service| match topic {
                 Topic::Death(_) => service.automatic_available(),
-                Topic::News { .. } => service.leisure(),
+                Topic::News { .. } | Topic::Wish(_) => service.leisure(),
             });
             let Some(service) = service else {
                 return Ok(Some(Err("no_model")));
@@ -1484,10 +1543,9 @@ pub(super) async fn perform(
                 died: brain.plan.events.iter().any(|e| {
                     e.kind == plan::Kind::Death && plan::now().saturating_sub(e.at) < 60_000
                 }),
-                heard: v.objects.iter().any(|o| {
-                    brain.holiday.humans.contains(&o.id) && o.position.distance(v.position) < 15.
-                }),
+                heard: brain.person_near(v),
                 leisure: &|| app.dialogue.as_ref().is_some_and(|s| s.leisure()),
+                wish: brain.wish(v, &app.content)?,
             };
         let mut society = app.society.lock().expect("adventure registry poisoned");
         let cue = society.chatter.next(v, &app.content, &me, free)?;

@@ -1593,16 +1593,25 @@ pub(super) async fn launch(
                         let speaking=app.dialogue.clone().filter(|service|service.automatic_available());
                         let mut society=app.society.lock().expect("adventure registry poisoned");
                         if let Some(plan)=society.next(&brain,&view,&app.content,speaking.is_some())? {
-                            // Bots arrange outings among themselves without words, so requests are left for people.
-                            if let Some(service)=speaking.filter(|_|society.invites_person(&plan)) {
+                            // Bots arrange outings among themselves without words, so requests are left for people,
+                            // unless one just said aloud what it needs.
+                            let wish=society.wish(&plan,view.elapsed_ms);
+                            let aloud=wish.is_some()&&brain.person_near(&view);
+                            if let Some(service)=speaking.filter(|s|society.invites_person(&plan)
+                                ||aloud&&matches!(plan,adventures::Plan::Invite{..})&&s.leisure()) {
                                 let adventures::Plan::Invite{peer,..}=&plan else { unreachable!("only invitations are worded") };
                                 let friend=society.friend(account,peer.account);
                                 drop(society);
-                                let request=brain.adventure_request(plan,&view,&app.content,friend)?;
+                                let request=brain.adventure_request(plan,&view,&app.content,friend,wish.as_deref())?;
                                 pending=Some(dialogue::Pending::start(service,request,profile));
                             } else {
                                 let owner=adventures::Member{account,name:brain.mind.market.name.as_str().into()};
-                                society.settle_silently(owner,plan,&view,&app.content);
+                                let host=match &plan {
+                                    adventures::Plan::Answer(offer) if aloud=>Some(offer.from.name.clone()),
+                                    _=>None,
+                                };
+                                let settled=society.settle_silently(owner,plan,&view,&app.content);
+                                if let Some(host)=host.filter(|_|settled) { brain.mind.social.agree(&view,&host); }
                             }
                         }
                     }

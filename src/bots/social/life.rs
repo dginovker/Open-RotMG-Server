@@ -174,6 +174,12 @@ impl Life {
             until: v.elapsed_ms + 8000,
         });
     }
+    /// Says yes to an outing.
+    pub(in crate::bots) fn agree(&mut self, v: &PlayerView, host: &str) {
+        if !self.speaking() {
+            self.speak(v, Meaning::Accept, host, false);
+        }
+    }
     pub(super) fn equipment_due(&self, v: &PlayerView) -> bool {
         !self.gift_active() && !self.speaking() && v.elapsed_ms >= self.next_request
     }

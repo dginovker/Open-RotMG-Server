@@ -755,5 +755,6 @@
   {"by":"opener","when":{"range":{"level":[11,14]}},"say":["{level} rounds up to 20","{level} is basically 20","{level} is 20 if u round up","round up {level} and im 20"]},
   {"by":"other","say":["it rounds to 10","thats not how rounding works","go back to math class","{level} rounds down nub"]},
   {"by":"opener","chance":0.6,"say":["close enough","in my heart its 20","so picky","math is an opinion"]}]},
+{"id":"wish","on":"wish","turns":[{"by":"opener"}]},
 {"id":"news","on":"news","turns":[{"by":"opener"},{"by":"other","chance":0.35},{"by":"opener","chance":0.4}]}
 ]

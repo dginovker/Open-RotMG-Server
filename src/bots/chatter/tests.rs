@@ -166,6 +166,8 @@ struct Crowd {
     regret: Option<String>,
     company: Option<String>,
     memory: Option<String>,
+    /// What the first bot wants.
+    wish: Option<String>,
     /// Who was asked for words about whose news.
     news: Vec<(i32, i32, String)>,
 }
@@ -195,6 +197,7 @@ impl Crowd {
             regret: None,
             company: None,
             memory: None,
+            wish: None,
             news: Vec::new(),
         };
         crowd.tick();
@@ -238,6 +241,7 @@ impl Crowd {
                 died: self.died,
                 heard: self.heard,
                 leisure: &|| self.leisure,
+                wish: self.wish.clone().filter(|_| v.session.account == 1),
             };
             let free = if calm(v, &self.c) {
                 Free::Yes
@@ -1094,4 +1098,26 @@ fn a_bad_deal_a_lost_partner_a_known_face_and_a_nearly_full_stat_are_news() {
         );
         assert!(crowd.stage.watches[&2].news.is_none());
     }
+}
+
+#[test]
+fn a_bot_says_what_it_needs_now_and_then_while_a_person_can_hear() {
+    let asks = |heard: bool, leisure: bool, place: &str| {
+        let mut crowd = Crowd::new(2);
+        crowd.play(r#"[{"id":"wish","on":"wish","turns":[{"by":"opener"}]}]"#);
+        (crowd.heard, crowd.leisure) = (heard, leisure);
+        crowd.wish = Some("Doom Bow".into());
+        crowd.travel(place, -2);
+        let said = crowd.run(40 * 60);
+        assert!(said.iter().all(|(account, _)| *account == 1), "{said:?}");
+        let now = crowd.views[0].elapsed_ms;
+        let known = crowd.stage.wishes.get(&1).map(|(item, _)| item.as_str());
+        assert_eq!(known, (!said.is_empty()).then_some("Doom Bow"));
+        assert!(crowd.stage.wish(1, now + WISH_MS).is_none());
+        said.len()
+    };
+    assert!((2..=4).contains(&asks(true, true, "nexus")));
+    assert_eq!(asks(false, true, "nexus"), 0);
+    assert_eq!(asks(true, false, "nexus"), 0);
+    assert_eq!(asks(true, true, "vault"), 0);
 }

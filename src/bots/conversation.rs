@@ -654,6 +654,13 @@ impl Brain {
                 );
                 (told, "(You stand in the Nexus.)".into(), None)
             }
+            chatter::Topic::Wish(item) => {
+                facts += &format!(
+                    "You are in the Nexus, where people shout what they need. You need a {item} and have nothing to pay for it.\n\
+                     Shout in one to five words that you still need one. Offer nothing, promise nothing, no greeting.\n"
+                );
+                (item, "(You wait in the Nexus.)".into(), None)
+            }
             chatter::Topic::News { teller, told } => {
                 let name = v.player_markers.iter().find(|m| m.account == *teller);
                 let name = name.context("teller left the Nexus")?.name.as_str();
@@ -1036,6 +1043,7 @@ impl Brain {
         if to_all && !turn && !named && !invited && partner.is_none() && !broadcast(&line.text) {
             let able = if let Some(gear) = gear {
                 self.gear_for(v, content, account, gear)?.is_ok()
+                    || self.earns_with(v, content, peer, society)
             } else {
                 !company || society.takes_along(self, v, content, peer)?.is_ok()
             };
@@ -1127,6 +1135,8 @@ impl Brain {
             }
         }
         if let Some(gear) = gear {
+            let earn = phrases::gear_word(&words)
+                .filter(|_| !invited && self.earns_with(v, content, peer, society));
             match self.gear_for(v, content, account, gear)? {
                 Ok(candidate) => {
                     self.mind.social.give_asked(v, content, candidate)?;
@@ -1135,6 +1145,27 @@ impl Brain {
                         self.plan.start(plan::now(), plan::Owner::Gift, asked);
                     }
                     return Ok(None);
+                }
+                Err(why) if earn.is_some() => {
+                    let word = earn.context("no item to earn")?;
+                    tracing::info!(
+                        player = v.session.player,
+                        speaker = peer.id,
+                        word,
+                        why,
+                        "asks along to earn gear"
+                    );
+                    society.chatter.wished(account, word.clone(), now);
+                    let plan = adventures::Plan::Invite {
+                        peer: adventures::Member {
+                            account,
+                            name: peer.name.clone(),
+                        },
+                        purpose: adventures::Purpose::Godlands,
+                    };
+                    let friend = society.friend(me, account);
+                    let request = self.adventure_request(plan, v, content, friend, Some(&word))?;
+                    return Ok(Some(request));
                 }
                 Err(why) => {
                     refusal = Some(format!(
@@ -1634,6 +1665,7 @@ mod tests {
                     guest: None,
                     host: 1,
                     looks: (0, 0),
+                    wish: None,
                 });
             }
         };

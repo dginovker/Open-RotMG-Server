@@ -57,7 +57,9 @@ fn invitation(brain: &Brain, v: &PlayerView, c: &Content, society: &mut Society)
     society.next(brain, v, c, true).unwrap()
 }
 fn asked(brain: &Brain, v: &PlayerView, c: &Content, plan: Option<Plan>) -> String {
-    let request = brain.adventure_request(plan.unwrap(), v, c, false).unwrap();
+    let request = brain
+        .adventure_request(plan.unwrap(), v, c, false, None)
+        .unwrap();
     let scene = facts(&request);
     let wish = scene
         .lines()
@@ -70,6 +72,15 @@ fn facts(request: &dialogue::Request) -> &str {
     let messages = &request.payload["scene"]["messages"];
     messages[0]["content"].as_str().unwrap()
 }
+fn rue_says(text: &str) -> Packet {
+    let mut out = wire::Writer::new();
+    out.utf("Rue").i32(2).i32(0).u8(5).utf("");
+    out.utf(text).utf("");
+    Packet {
+        id: wire::TEXT,
+        body: out.0,
+    }
+}
 fn hear(
     brain: &mut Brain,
     v: &PlayerView,
@@ -77,13 +88,7 @@ fn hear(
     society: &mut Society,
     text: &str,
 ) -> dialogue::Request {
-    let mut out = wire::Writer::new();
-    out.utf("Rue").i32(2).i32(0).u8(5).utf("");
-    out.utf(text).utf("");
-    let packet = Packet {
-        id: wire::TEXT,
-        body: out.0,
-    };
+    let packet = rue_says(text);
     let request = brain.dialogue_request(&packet, v, c, society).unwrap();
     request.unwrap_or_else(|| panic!("{text:?} was not for the bot"))
 }
@@ -287,6 +292,7 @@ fn a_yes_on_an_old_outing_gets_the_full_wait_and_a_bye_at_the_door_ends_it() {
             purpose: Purpose::Equipment,
             until: u64::MAX,
             answer_started: false,
+            wish: None,
         })
     };
     society.apply(member(1), offer(9), true, v.elapsed_ms);
@@ -340,6 +346,7 @@ fn whoever_asks_to_come_along_is_taken_along() {
         purpose: Purpose::Equipment,
         until: u64::MAX,
         answer_started: false,
+        wish: None,
     };
     society.apply(member(1), Plan::Answer(party), true, v.elapsed_ms);
     brain.group = society.group(1, v.elapsed_ms);
@@ -376,6 +383,7 @@ fn whoever_may_not_come_along_is_told_the_true_reason() {
                     purpose: Purpose::Godlands,
                     until: u64::MAX,
                     answer_started: false,
+                    wish: None,
                 };
                 society.apply(member(1), Plan::Answer(offer), true, v.elapsed_ms);
                 brain.group = society.group(1, v.elapsed_ms);
@@ -585,6 +593,7 @@ fn partners_stay_together_and_the_outing_ends() {
         },
         until: v.elapsed_ms + 60_000,
         answer_started: false,
+        wish: None,
     };
     society.apply(member(1), Plan::Answer(offer), true, v.elapsed_ms);
     brain.group = society.group(1, v.elapsed_ms);
@@ -639,6 +648,7 @@ fn out_with_rue() -> (Content, PlayerView, Brain) {
         purpose: Purpose::Equipment,
         until: v.elapsed_ms + 60_000,
         answer_started: false,
+        wish: None,
     };
     society.apply(member(1), Plan::Answer(offer), true, v.elapsed_ms);
     brain.group = society.group(1, v.elapsed_ms);
@@ -1424,6 +1434,7 @@ fn bots_out(brain: &mut Brain, v: &PlayerView, society: &mut Society, first: i32
         purpose: Purpose::Equipment,
         until: v.elapsed_ms + 60_000,
         answer_started: false,
+        wish: None,
     };
     society.apply(member(second), Plan::Answer(offer), true, v.elapsed_ms);
     brain.group = society.group(1, v.elapsed_ms);
@@ -1876,6 +1887,7 @@ fn one_farmer_goes_with_a_person_and_the_others_stay() {
         purpose: Purpose::Godlands,
         until: u64::MAX,
         answer_started: false,
+        wish: None,
     });
     society.apply(member(70), answer, true, v.elapsed_ms);
     let trips: Vec<Vec<_>> = (society.trips.iter())
@@ -2037,4 +2049,110 @@ fn a_bot_waits_beside_a_person_stuck_behind_something_instead_of_swinging_to_and
         walked <= 25. && furthest <= 13.,
         "walked {walked}, up to {furthest} away"
     );
+}
+
+#[test]
+fn whoever_said_what_they_need_is_asked_to_the_gods_that_pay_for_it() {
+    // This bot would rather do Snake Pits, and Rue is another bot.
+    let (c, mut v, mut brain, mut society) = scene();
+    v.character.base_stats[4] = 10;
+    society.actors.insert(RUE);
+    let plan = invitation(&brain, &v, &c, &mut society).unwrap();
+    assert!(society.wish(&plan, v.elapsed_ms).is_none(), "{plan:?}");
+    assert!(!matches!(
+        plan,
+        Plan::Invite {
+            purpose: Purpose::Godlands,
+            ..
+        }
+    ));
+
+    let mut society = Society::default();
+    society.actors.extend([1, RUE]);
+    society.cooldown.insert(RUE, u64::MAX);
+    society.chatter.wished(RUE, "Doom Bow".into(), v.elapsed_ms);
+    let plan = invitation(&brain, &v, &c, &mut society).expect("somebody helps");
+    assert!(
+        matches!(
+            plan,
+            Plan::Invite {
+                purpose: Purpose::Godlands,
+                ..
+            }
+        ),
+        "{plan:?}"
+    );
+    assert_eq!(
+        society.wish(&plan, v.elapsed_ms).as_deref(),
+        Some("Doom Bow")
+    );
+    let request = brain
+        .adventure_request(plan.clone(), &v, &c, false, Some("Doom Bow"))
+        .unwrap();
+    let told = facts(&request);
+    assert!(
+        told.contains("Rue just said they need a Doom Bow. You have none, but the potions"),
+        "{told}"
+    );
+
+    society.apply(member(1), plan, false, v.elapsed_ms);
+    let offer = society.offers[0].clone();
+    society.apply(member(RUE), Plan::Answer(offer), true, v.elapsed_ms);
+    let trip = society
+        .group(1, v.elapsed_ms + 29 * 60_000)
+        .expect("still out");
+    assert_eq!(trip.wish, Some((RUE, "Doom Bow".into())));
+
+    // A minute later nobody comes back to it.
+    let mut society = Society::default();
+    society.actors.extend([1, RUE]);
+    society.chatter.wished(RUE, "Doom Bow".into(), v.elapsed_ms);
+    v.elapsed_ms += 61_000;
+    let plan = invitation(&brain, &v, &c, &mut society).unwrap();
+    assert!(society.wish(&plan, v.elapsed_ms).is_none(), "{plan:?}");
+    brain.profile.seated = true;
+    assert!(!brain.earns_with(&v, &c, &v.objects[0], &society));
+}
+
+#[test]
+fn a_person_who_begs_for_gear_nobody_has_is_asked_along_to_earn_it() {
+    for (line, level, item) in [
+        ("NEED CLOAK!!!!", 20, Some("cloak")),
+        ("need a good quiver plz", 20, Some("quiver")),
+        ("NEED CLOAK!!!!", 12, None),
+        ("any free gear?", 20, None),
+    ] {
+        let (c, mut v, mut brain, mut society) = scene();
+        v.objects[0].level = Some(level);
+        // Right after a restart, when nobody may be invited out of the blue.
+        v.elapsed_ms -= INVITE_AGAIN_MS;
+        let packet = rue_says(line);
+        let mut request = brain
+            .dialogue_request(&packet, &v, &c, &mut society)
+            .unwrap();
+        for _ in 0..40 {
+            v.elapsed_ms += 250;
+            let turn = brain.answer_everyone(&v, &c, &mut society).unwrap();
+            request = request.or(turn);
+        }
+        let request = request.unwrap_or_else(|| panic!("no answer to {line}"));
+        let invited = matches!(
+            request.plan,
+            Some(Plan::Invite {
+                purpose: Purpose::Godlands,
+                ..
+            })
+        );
+        assert_eq!(invited, item.is_some(), "{line} at level {level}");
+        if let Some(item) = item {
+            let told = facts(&request);
+            assert!(
+                told.contains(&format!("Rue just said they need a {item}.")),
+                "{told}"
+            );
+            assert_eq!(request.payload["automatic"], false, "a person waits for it");
+            let plan = request.plan.unwrap();
+            society.validate(1, &plan, v.elapsed_ms).unwrap();
+        }
+    }
 }

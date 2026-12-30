@@ -604,6 +604,19 @@ impl Market {
             .resources(v, c, future)?
             .is_some_and(|p| matches!(p.state, AcquisitionState::Saving { .. })))
     }
+    /// Whether the item it wants is still out of reach.
+    pub(in crate::bots) fn saving(
+        &self,
+        v: &PlayerView,
+        c: &Content,
+        future: Option<u16>,
+    ) -> Result<bool> {
+        let state = self.resources(v, c, future)?.map(|p| p.state);
+        Ok(matches!(
+            state,
+            Some(AcquisitionState::Saving { .. } | AcquisitionState::NoWholeTerms)
+        ))
+    }
     pub(in crate::bots) fn set_target(&mut self, target: Option<i32>) {
         if self.target != target && !self.locked() && self.errand.is_none() {
             self.quote = None;

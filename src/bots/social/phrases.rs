@@ -607,13 +607,25 @@ pub(in crate::bots) fn asks_gear(text: &str) -> Option<Gear> {
     {
         return None;
     }
-    line.split(' ').find_map(|word| match word {
+    line.split(' ').find_map(gear)
+}
+/// The one kind of gear someone begs for.
+pub(in crate::bots) fn gear_word(text: &str) -> Option<String> {
+    asks_gear(text)?;
+    let line = plain(text);
+    let word = (line.split(' ')).find(|word| matches!(gear(word), Some(Gear::Slot(_))))?;
+    Some(word.into())
+}
+fn gear(word: &str) -> Option<Gear> {
+    match word {
         "gear" | "stuff" | "item" | "items" | "equip" | "equips" => Some(Gear::Any),
         "weapon" | "weapons" | "staff" | "wand" | "sword" | "bow" | "dagger" => Some(Gear::Slot(0)),
+        "cloak" | "spell" | "tome" | "helm" | "shield" | "seal" | "quiver" | "skull" | "trap"
+        | "orb" | "prism" | "poison" | "scepter" => Some(Gear::Slot(1)),
         "armor" | "armour" | "robe" => Some(Gear::Slot(2)),
         "ring" => Some(Gear::Slot(3)),
         _ => None,
-    })
+    }
 }
 /// Meant for whoever is around and can help, not for one player: "any1 wanna play", "im new what do i do".
 pub(in crate::bots) fn asks_everyone(text: &str) -> bool {
