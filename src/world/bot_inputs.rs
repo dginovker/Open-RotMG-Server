@@ -125,6 +125,15 @@ impl Inputs {
     }
 }
 impl Directory {
+    pub(crate) fn soak_door(&mut self, id: i32, kind: u16) -> Result<i32> {
+        let at = self.location(id)?;
+        let world = self.worlds.get_mut(&at).expect("caller's world");
+        let pos = world.clear_portal_position(world.players[&id].pos)?;
+        let door = world.insert_portal_entity(kind, pos, "soak caller")?;
+        world.xml_prepare_portal_actor(door)?;
+        world.xml_activate_portal(door)?;
+        Ok(door)
+    }
     pub(crate) fn submit_bot_chat(&mut self, id: i32, text: String, now: Instant) -> Result<()> {
         let world = self.location(id)?;
         let p = &self.worlds[&world].players[&id];
