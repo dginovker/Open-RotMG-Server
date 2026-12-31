@@ -498,6 +498,10 @@ pub(super) fn walk(
         }
     }
     let sleepers = oryx::sleepers(v, enemies);
+    let others: Vec<_> = (v.objects.iter())
+        .filter(|o| o.account.is_some() && o.hp > 0 && o.position.distance(v.position) < 4.)
+        .map(|o| o.position)
+        .collect();
     let mut beam = vec![Node {
         chasers,
         pos: v.position,
@@ -745,6 +749,10 @@ pub(super) fn walk(
                     n.cost += steering
                         .and_then(|s| s.cohesion)
                         .map_or(0., |c| (n.pos.distance(c) - 4.).max(0.) * 3.);
+                    // Never worth a wound, but of two equally good places the free one.
+                    n.cost += (others.iter())
+                        .map(|p| (crowds::ROOM - p.distance(n.pos)) * 8.)
+                        .fold(0., f32::max);
                 }
                 if step == 0 {
                     n.first = (direction != 8).then_some(n.pos);

@@ -443,9 +443,11 @@ fn farmers_who_start_on_one_spot_do_not_stay_on_it() {
             if i >= 8 {
                 for (n, (v, _)) in bots.iter().enumerate() {
                     looks += 1;
-                    close += usize::from(bots.iter().enumerate().any(|(m, (w, _))| {
-                        m != n && w.position.distance(v.position) < 0.5
-                    }));
+                    close += usize::from(
+                        bots.iter()
+                            .enumerate()
+                            .any(|(m, (w, _))| m != n && w.position.distance(v.position) < 0.5),
+                    );
                 }
             }
         }

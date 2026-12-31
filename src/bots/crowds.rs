@@ -1,6 +1,6 @@
 //! Players go where the people are: a crowd on the minimap beats exploring alone.
 use super::*;
-use crate::world::view::PlayerMarker;
+use crate::world::view::{PlayerMarker, VisibleObject};
 #[cfg(test)]
 mod tests;
 
@@ -8,6 +8,63 @@ pub(super) const FOLLOW_REACH: f32 = 4.5;
 const CROWD_RANGE: f32 = 12.;
 const SOLO_GATHER_RANGE: f32 = 40.;
 const SCHOOL_RANGE: f32 = 30.;
+
+/// People run through each other, but nobody stays closer to someone than this for long.
+pub(super) const ROOM: f32 = 0.9;
+
+/// This player's own side, for good: with one answer for all, a crowd walked in one file and stood on one spot.
+fn own_side(v: &PlayerView) -> (f32, f32) {
+    let seed = persona::seed(&format!("side:{}", v.session.account)) >> 16;
+    let part = |n: u64| (n % 997) as f32 / 997.;
+    (
+        part(seed) * std::f32::consts::TAU,
+        1.5 + 2. * part(seed >> 20),
+    )
+}
+fn beyond(from: Pos, heading: f32, distance: f32) -> Pos {
+    Pos {
+        x: from.x + heading.cos() * distance,
+        y: from.y + heading.sin() * distance,
+    }
+}
+/// This player's place beside whoever it follows, on open ground and no nearer to an enemy than they are.
+pub(super) fn beside(v: &PlayerView, grid: &Grid, enemies: &[&VisibleObject], at: Pos) -> Pos {
+    let (heading, away) = own_side(v);
+    [1., 0.5]
+        .map(|part| beyond(at, heading, away * part))
+        .into_iter()
+        .find(|p| {
+            grid.segment(at, *p)
+                && enemies.iter().all(|e| {
+                    let near = e.position.distance(*p);
+                    near > 8. || near >= e.position.distance(at)
+                })
+        })
+        .unwrap_or(at)
+}
+/// The step wanted, leaning away from someone on the same spot unless there is something to dodge.
+pub(super) fn aside(
+    v: &PlayerView,
+    grid: &Grid,
+    enemies: &[&VisibleObject],
+    step: Option<Pos>,
+) -> Option<Pos> {
+    let gap = |o: &&VisibleObject| o.position.distance(v.position);
+    let other = (v.objects.iter())
+        .filter(|o| o.account.is_some() && o.hp > 0 && gap(o) < ROOM)
+        .min_by(|a, b| gap(a).total_cmp(&gap(b)));
+    let Some(other) = other.filter(|_| combat::undisturbed(v, enemies)) else {
+        return step;
+    };
+    let away = if gap(&other) < 0.05 {
+        own_side(v).0
+    } else {
+        angle(other.position, v.position)
+    };
+    let wanted = step.unwrap_or(v.position);
+    let lean = beyond(wanted, away, wanted.distance(v.position).max(ROOM));
+    Some(lean).filter(|p| grid.segment(v.position, *p)).or(step)
+}
 
 pub(super) struct Train {
     pub members: Vec<(i32, Pos)>,

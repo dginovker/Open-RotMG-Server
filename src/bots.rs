@@ -3736,7 +3736,11 @@ impl Brain {
                         grid.towards_kept(v.position, destination, &mut self.edge)
                     }
                 } else {
-                    grid.next(v.position, destination).or_else(|| match goal {
+                    let to = match goal {
+                        Goal::Follow(_) => crowds::beside(v, grid, enemies, destination),
+                        _ => destination,
+                    };
+                    grid.next(v.position, to).or_else(|| match goal {
                         Goal::Loot(id) => self.loot_crossing_step(v, grid, id, destination),
                         _ => None,
                     })
@@ -3922,7 +3926,12 @@ impl Brain {
                 self.nexus_explore_objective = Some(objective);
             }
             decision.goal = goal;
-            decision.movement = movement;
+            decision.movement = match decision.goal {
+                Goal::Follow(_) | Goal::Gather(_) | Goal::Fight(_) | Goal::Hunt(_) => {
+                    crowds::aside(v, grid, enemies, movement)
+                }
+                _ => movement,
+            };
             if ((self.agreement.is_some() || self.guest().is_some())
                 && matches!(decision.goal, Goal::Follow(_) | Goal::Gather(_))
                 || matches!(
@@ -3971,6 +3980,7 @@ impl Brain {
             return Ok(decision);
         }
         self.heading += 0.7;
+        decision.movement = crowds::aside(v, grid, enemies, decision.movement);
         Ok(decision)
     }
 }
