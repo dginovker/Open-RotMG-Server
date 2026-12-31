@@ -7213,6 +7213,14 @@ impl World {
         self.admissions.retain(|_, a| a.expires > self.now);
         self.tick += 1;
         crate::audit::flush_combat(false);
+        if self.tick.is_multiple_of(2) && !self.players.is_empty() && matches!(self.template_id(), Some("realm" | "nexus")) {
+            let at: Vec<_> = self.players.iter().map(|(id, p)| {
+                let keys = p.inputs.as_ref().map_or([0, 0], |i| i.keys);
+                let aim = p.bot_aim.map_or(999, |a| a.to_degrees().round() as i32);
+                format!("{id},{:.2},{:.2},{},{aim}", p.pos.x, p.pos.y, (keys[0] + 1) * 3 + keys[1] + 1)
+            }).collect();
+            tracing::info!(world = self.name, map = self.template_id(), now = self.now, at = at.join(";"), "soak places");
+        }
         if self.tick.is_multiple_of(100) {
             for (id, p) in &mut self.players {
                 if p.controller == Controller::Human {
