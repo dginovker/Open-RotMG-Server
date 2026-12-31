@@ -390,3 +390,68 @@ fn a_farmer_off_the_middle_of_its_train_closes_up() {
     v.position.x = 64.5;
     assert!(step(&mut b, &mut v, &c).movement.is_none());
 }
+
+#[test]
+fn farmers_who_start_on_one_spot_do_not_stay_on_it() {
+    // A guest, Dec 31 2026: the bots of a train all moved on the same tiles, so they looked like bots.
+    for walks in [true, false] {
+        let (c, _, _) = farmer(7, vec![]);
+        let mut bots: Vec<_> = (0..6)
+            .map(|i| {
+                let (_, mut v, _) = farmer(7, vec![]);
+                (v.session.player, v.session.account) = (20 + i, 120 + i);
+                let mut b = Brain::new(
+                    Profile {
+                        reaction: 7,
+                        ..ARCHETYPES[0]
+                    },
+                    &v,
+                );
+                b.crowd
+                    .bands
+                    .observe(&v, &c, &mut b.mind.godlands, true, b.profile.identity);
+                (v, b)
+            })
+            .collect();
+        let mut walker = marker(9, 61.5, 59.5);
+        let mut god = crate::bots::quest_tests::fixture().1.objects.remove(0);
+        (god.id, god.kind, god.hp, god.max_hp) = (40, 0x654, 2000, 2000);
+        god.position = Pos { x: 60.5, y: 75.5 };
+        let (mut close, mut looks) = (0, 0);
+        for i in 0..40 {
+            if walks && i < 28 {
+                walker.position.x += 1.25;
+            }
+            let places: Vec<_> = bots.iter().map(|(v, _)| v.position).collect();
+            for (n, (v, b)) in bots.iter_mut().enumerate() {
+                v.player_markers = vec![walker.clone()];
+                v.objects = if walks { vec![] } else { vec![god.clone()] };
+                for (m, at) in places.iter().enumerate().filter(|(m, _)| *m != n) {
+                    let id = 20 + m as i32;
+                    v.player_markers.push(marker(id, at.x, at.y));
+                    let mut mate = god.clone();
+                    (mate.id, mate.kind, mate.position) = (id, crate::content::WIZARD, *at);
+                    mate.account = Some(100 + id);
+                    v.objects.push(mate);
+                }
+                if let Some(to) = step(b, v, &c).movement {
+                    let part = (1.5 / v.position.distance(to)).min(1.);
+                    v.position.x += (to.x - v.position.x) * part;
+                    v.position.y += (to.y - v.position.y) * part;
+                }
+            }
+            if i >= 8 {
+                for (n, (v, _)) in bots.iter().enumerate() {
+                    looks += 1;
+                    close += usize::from(bots.iter().enumerate().any(|(m, (w, _))| {
+                        m != n && w.position.distance(v.position) < 0.5
+                    }));
+                }
+            }
+        }
+        assert!(
+            close * 10 <= looks,
+            "on one spot in {close} of {looks} looks, walks {walks}"
+        );
+    }
+}
